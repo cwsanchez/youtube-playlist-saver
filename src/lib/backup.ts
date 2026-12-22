@@ -1,10 +1,12 @@
 import {
   bulkPutCatalogChunked,
   db,
+  keepManualEdits,
   loadCatalog,
   type CatalogVideo,
   type PlaylistRecord,
   type PlaylistWithSnapshots,
+  type RecoveryMetadata,
   type Snapshot,
   type SnapshotEntry,
 } from "./db";
@@ -49,6 +51,7 @@ const VALID_PARSE_SOURCES = new Set<ParseSource>([
   "description-credits",
   "title-separator",
   "title-fallback",
+  "manual",
 ]);
 
 // --- JSON Backup Export ------------------------------------------------------
@@ -90,6 +93,22 @@ function asNullableString(value: unknown): string | null {
 
 function asNullableNumber(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+/** Undefined for entries without a recovery, including every backup made before they existed. */
+function parseRecovery(value: unknown, fallbackDate: string): RecoveryMetadata | undefined {
+  if (!isRecord(value) || (value.source !== "wayback" && value.source !== "manual")) {
+    return undefined;
+  }
+  const archiveUrl = asString(value.archiveUrl);
+  return {
+    source: value.source,
+    recoveredAt: asString(value.recoveredAt, fallbackDate),
+    // Rendered as a link, so a crafted file must not be able to point it anywhere else.
+    archiveUrl: archiveUrl.startsWith("https://web.archive.org/") ? archiveUrl : undefined,
+    notes: asString(value.notes) || undefined,
+    originalRawTitle: asString(value.originalRawTitle) || undefined,
+  };
 }
 
 export function parsePlaylistBackup(text: string): PlaylistBackupFile {
@@ -202,6 +221,7 @@ export function parsePlaylistBackup(text: string): PlaylistBackupFile {
       firstSeenAt: asString(video.firstSeenAt, exportedAt),
       lastSeenAt: asString(video.lastSeenAt, exportedAt),
       lastKnownAvailableAt: asNullableString(video.lastKnownAvailableAt),
+      recovery: parseRecovery(video.recovery, exportedAt),
     };
   });
 
@@ -251,9 +271,15 @@ function maxNullableIso(a: string | null, b: string | null): string | null {
   return a >= b ? a : b;
 }
 
+/** Recovered titles rank below anything YouTube itself reported. */
+function metadataFreshness(video: CatalogVideo): string {
+  return video.lastKnownAvailableAt ?? (video.recovery ? "" : video.lastSeenAt);
+}
+
 /**
  * Merges two catalog entries for the same videoId without ever letting a stub
  * overwrite real metadata or letting an older backup clobber newer metadata.
+ * The latest manual edit on either side wins over both.
  */
 export function mergeCatalogRecords(
   existing: CatalogVideo | undefined,
@@ -261,6 +287,14 @@ export function mergeCatalogRecords(
 ): CatalogVideo {
   if (!existing) return incoming;
 
+  const merged = mergeMetadata(existing, incoming);
+  const [edited] = [existing, incoming]
+    .filter((video) => video.recovery?.source === "manual")
+    .sort((a, b) => b.recovery!.recoveredAt.localeCompare(a.recovery!.recoveredAt));
+  return edited ? keepManualEdits(edited, merged) : merged;
+}
+
+function mergeMetadata(existing: CatalogVideo, incoming: CatalogVideo): CatalogVideo {
   const existingGood = !isStubTitle(existing.rawTitle);
   const incomingGood = !isStubTitle(incoming.rawTitle);
 
@@ -279,9 +313,7 @@ export function mergeCatalogRecords(
     return { ...incoming, firstSeenAt, lastSeenAt, lastKnownAvailableAt };
   }
 
-  const existingFreshness = existing.lastKnownAvailableAt ?? existing.lastSeenAt;
-  const incomingFreshness = incoming.lastKnownAvailableAt ?? incoming.lastSeenAt;
-  const preferIncoming = incomingFreshness > existingFreshness;
+  const preferIncoming = metadataFreshness(incoming) > metadataFreshness(existing);
   const primary = preferIncoming ? incoming : existing;
   const secondary = preferIncoming ? existing : incoming;
 
@@ -506,6 +538,9 @@ export function parseCsvExport(csvText: string, fileName: string): ImportedCompa
   const publishedCol = col("published at", "published");
   const addedCol = col("added to playlist", "added to playlist at");
   const lastKnownCol = col("last known available", "last seen available");
+  const recoverySourceCol = col("recovery source");
+  const recoveryNotesCol = col("recovery notes");
+  const archiveUrlCol = col("archive url");
 
   const cell = (row: string[], idx: number): string => (idx >= 0 ? (row[idx] ?? "") : "");
 
@@ -598,6 +633,14 @@ export function parseCsvExport(csvText: string, fileName: string): ImportedCompa
       firstSeenAt: seenAt,
       lastSeenAt: seenAt,
       lastKnownAvailableAt: lastKnownAvailableAt ?? (availability === "available" ? seenAt || null : null),
+      recovery: parseRecovery(
+        {
+          source: cell(row, recoverySourceCol).trim(),
+          notes: cell(row, recoveryNotesCol).trim(),
+          archiveUrl: cell(row, archiveUrlCol).trim(),
+        },
+        seenAt
+      ),
     };
 
     catalog.set(videoId, mergeCatalogRecords(catalog.get(videoId), catalogVideo));

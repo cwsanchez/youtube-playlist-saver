@@ -5,7 +5,8 @@ export type ParseSource =
   | "description-auto-generated"
   | "description-credits"
   | "title-separator"
-  | "title-fallback";
+  | "title-fallback"
+  | "manual";
 
 export interface SearchLinks {
   spotify: string;
@@ -84,26 +85,56 @@ function parseTopicChannel({ title, channelTitle = "" }: MusicInput): Parsed | n
 // --- 3. "Artist - Track" titles ---------------------------------------------
 
 const DASH_SEPARATOR = /\s+[-–—]\s+/;
+/** "Artist- Track". Needs the trailing space, so "Jay-Z" stays whole. */
+const LOOSE_DASH_SEPARATOR = /(?<=\S)[-–—]\s+/;
 const PIPE_SEPARATOR = /\s+\|\s+/;
+/** 'Artist "Track"', optionally followed by a featured artist, a bracketed note or a pipe. */
+const QUOTED_TRACK = /^([^"“”]+?)[\s:]+["“]([^"“”]+)["”](?:\s*(?:[([{|]|(?:feat|ft|featuring)\b).*)?$/i;
 
-function parseTitleSeparator({ title }: MusicInput): Parsed | null {
+function parseTitleSeparator({ title, channelTitle = "" }: MusicInput): Parsed | null {
   const cleaned = cleanTitle(title);
 
-  const dashed = splitOnce(cleaned, DASH_SEPARATOR);
+  const spaced = splitOnce(cleaned, DASH_SEPARATOR);
+  const dashed = spaced ?? splitOnce(cleaned, LOOSE_DASH_SEPARATOR);
   if (dashed) {
-    const [artist, rest] = dashed;
+    const [left, rest] = dashed;
     // "Artist - Track | Live at KEXP": whatever follows the pipe is not the track.
-    const track = unquote(rest.split(PIPE_SEPARATOR)[0]);
-    const confidence = DASH_SEPARATOR.test(track) ? "medium" : "high";
-    return { artist, track, confidence, source: "title-separator" };
+    const right = rest.split(PIPE_SEPARATOR)[0];
+    const [artist, track] = orderByChannel([left, right], channelTitle);
+    const confidence = spaced && !DASH_SEPARATOR.test(right) ? "high" : "medium";
+    return { artist, track: unquote(track), confidence, source: "title-separator" };
+  }
+
+  const quoted = cleaned.match(QUOTED_TRACK);
+  if (quoted) {
+    const [, artist, track] = quoted;
+    return { artist, track: track.trim(), confidence: "medium", source: "title-separator" };
   }
 
   const piped = splitOnce(cleaned, PIPE_SEPARATOR);
   if (piped) {
-    const [artist, track] = piped;
+    const [artist, track] = orderByChannel(piped, channelTitle);
     return { artist, track: unquote(track), confidence: "medium", source: "title-separator" };
   }
   return null;
+}
+
+/** "Artist - Track" is the usual order; flip it only when the channel says otherwise. */
+function orderByChannel([left, right]: [string, string], channelTitle: string): [string, string] {
+  const channel = normalizeArtist(channelTitle);
+  const flipped =
+    channel !== "" && normalizeArtist(right) === channel && normalizeArtist(left) !== channel;
+  return flipped ? [right, left] : [left, right];
+}
+
+/** Reduces "Linkin Park - Topic", "LinkinParkVEVO" and "Linkin Park ft. X" to "linkinpark". */
+function normalizeArtist(name: string): string {
+  return name
+    .toLowerCase()
+    .replace(/\s+(?:feat|ft|featuring)\b.*$/, "")
+    .replace(/ - topic$/, "")
+    .replace(/(?:vevo|official|music)\b/g, "")
+    .replace(/[^\p{L}\p{N}]+/gu, "");
 }
 
 // --- 4. Credits written in the description ----------------------------------
@@ -135,9 +166,7 @@ function parseDescriptionCredits({
     if (quoted) {
       [, track, artist] = quoted;
     } else if (split) {
-      // "Artist - Track" is the usual order; flip it only when the channel says otherwise.
-      const flipped = split[1].toLowerCase() === channelTitle.trim().toLowerCase();
-      [artist, track] = flipped ? [split[1], split[0]] : split;
+      [artist, track] = orderByChannel(split, channelTitle);
     }
   }
   if (!artist && !track) return null;
@@ -208,14 +237,19 @@ function isGenericChannel(name: string): boolean {
 // --- Text helpers -------------------------------------------------------------
 
 const NOISE_WORD =
-  "(?:official|music|lyrics?|video|clip|audio|visuali[sz]er|hd|hq|uhd|4k|8k|1080p|720p|explicit|clean|live|mv|m\\/v|with|only|(?:\\d{4} )?remaster(?:ed)?(?: \\d{4})?)";
-/** A bracketed group made only of noise words, or a "(Live at ...)" note. */
+  "(?:official|music|lyrics?|video|clip|audio|visual|visuali[sz]er|hd|hq|uhd|4k|8k|1080p|720p|upgrade|explicit|clean|live|mv|m\\/v|with|only|wshh|exclusive|english dub|(?:\\d{4} )?remaster(?:ed)?(?: \\d{4})?)";
+/**
+ * A bracketed group made only of noise words, or a "(Live at ...)" note.
+ * Brackets need not match: "[Official Audio}" is a real title.
+ */
 const BRACKETED_NOISE = new RegExp(
-  `\\s*[(\\[](?:${NOISE_WORD}(?:[\\s,/-]+${NOISE_WORD})*|live (?:at|from|in|on)\\b[^)\\]]*)[)\\]]`,
+  `\\s*[(\\[{]\\s*(?:${NOISE_WORD}(?:[\\s,/–—-]+${NOISE_WORD})*|live (?:at|from|in|on)\\b[^)\\]}]*)\\s*[)\\]}]`,
   "gi"
 );
+/** Unbracketed "Official Video", "HQ" or "HD". The lookbehind spares a track named "HD". */
 const TRAILING_NOISE =
-  /[\s|–—-]+official(?: (?:music|lyrics?|hd|4k))* (?:video|audio|visuali[sz]er)$/i;
+  /(?:[\s|–—-]+official(?: (?:music|lyrics?|hd|4k))* (?:video|audio|visual|visuali[sz]er)|(?<=[^\s|–—-])\s+(?:hq|hd))+$/i;
+const BRACKETED_OR_QUOTED = /[([{][^()[\]{}]*[)\]}]|["“][^"“”]*["”]/g;
 
 function stripNoise(text: string): string {
   return text.replace(BRACKETED_NOISE, "").trim().replace(TRAILING_NOISE, "");
@@ -232,8 +266,10 @@ function unquote(text: string): string {
   return text.trim().replace(/^["“'‘](.+)["”'’]$/, "$1");
 }
 
+/** Splits at the first separator that is not inside brackets or quotes. */
 function splitOnce(text: string, separator: RegExp): [string, string] | null {
-  const match = text.match(separator);
+  const masked = text.replace(BRACKETED_OR_QUOTED, (group) => "_".repeat(group.length));
+  const match = masked.match(separator);
   if (!match?.index) return null;
   return [text.slice(0, match.index).trim(), text.slice(match.index + match[0].length).trim()];
 }

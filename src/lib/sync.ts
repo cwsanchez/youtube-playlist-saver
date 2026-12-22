@@ -68,7 +68,7 @@ function retryDelayMs(res: Response, attempt: number, baseDelayMs: number): numb
   return baseDelayMs * 2 ** attempt;
 }
 
-function sleepWithSignal(ms: number, signal: AbortSignal): Promise<void> {
+export function sleepWithSignal(ms: number, signal: AbortSignal): Promise<void> {
   if (signal.aborted) return Promise.reject(signal.reason);
   return new Promise((resolve, reject) => {
     const onAbort = () => {

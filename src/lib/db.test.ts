@@ -5,7 +5,9 @@ import {
   deletePlaylist,
   getPlaylistWithSnapshots,
   listPlaylistsWithLatestStats,
+  saveManualRecovery,
   savePlaylistSyncResult,
+  saveWaybackRecovery,
 } from "./db";
 import { DEMO_PLAYLIST_ID, loadDemoPlaylist } from "./demo-data";
 import { diffSnapshots } from "./diff";
@@ -69,6 +71,136 @@ describe("videoCatalog preservation", () => {
   });
 });
 
+describe("title recovery", () => {
+  const archiveUrl = "https://web.archive.org/web/20200101000000/https://www.youtube.com/watch?v=a";
+  const recoverA = () =>
+    saveWaybackRecovery("a", {
+      title: "Kavinsky - Nightcall (Official Video)",
+      channelTitle: "Kavinsky",
+      archiveUrl,
+      recoveredAt: T2,
+    });
+
+  it("keeps a Wayback title through later stub syncs", async () => {
+    await save(T1, [makeStub("a", 0, "deleted")]);
+    await recoverA();
+    await save(T3, [makeStub("a", 0, "private")]);
+
+    expect(await db.videoCatalog.get("a")).toMatchObject({
+      rawTitle: "Kavinsky - Nightcall (Official Video)",
+      channelTitle: "Kavinsky",
+      parsedArtist: "Kavinsky",
+      parsedTrack: "Nightcall",
+      firstSeenAt: T1,
+      lastSeenAt: T3,
+      recovery: {
+        source: "wayback",
+        recoveredAt: T2,
+        archiveUrl,
+        originalRawTitle: "Deleted video",
+      },
+    });
+  });
+
+  it("replaces a Wayback title once YouTube shows the video again", async () => {
+    await save(T1, [makeStub("a", 0, "private")]);
+    await recoverA();
+    await save(T3, [makeItem("a", 0)]);
+
+    const video = (await db.videoCatalog.get("a"))!;
+    expect(video.rawTitle).toBe("Artist a - Track a");
+    expect(video.recovery).toBeUndefined();
+  });
+
+  it("never replaces a title from YouTube or the user with a Wayback one", async () => {
+    await save(T1, [makeItem("a", 0), makeStub("b", 1, "deleted")]);
+    await saveManualRecovery("b", { artist: "Mine", track: "Song" });
+    const before = await db.videoCatalog.toArray();
+    await recoverA();
+    await saveWaybackRecovery("b", { title: "Other - Title" });
+    expect(await db.videoCatalog.toArray()).toEqual(before);
+  });
+
+  it("keeps a manual edit through stub syncs and the video coming back", async () => {
+    await save(T1, [makeStub("a", 0, "deleted")]);
+    await saveManualRecovery("a", {
+      artist: " Neon Harbor ",
+      track: "Velvet Static",
+      notes: "From memory",
+      recoveredAt: T2,
+    });
+    const edited = {
+      rawTitle: "Neon Harbor - Velvet Static",
+      parsedArtist: "Neon Harbor",
+      parsedTrack: "Velvet Static",
+      parseSource: "manual",
+      firstSeenAt: T1,
+      lastSeenAt: T3,
+      recovery: {
+        source: "manual",
+        recoveredAt: T2,
+        notes: "From memory",
+        originalRawTitle: "Deleted video",
+      },
+    };
+    await save(T3, [makeStub("a", 0, "deleted")]);
+    expect(await db.videoCatalog.get("a")).toMatchObject(edited);
+
+    await save(T3, [makeItem("a", 0)]);
+    expect(await db.videoCatalog.get("a")).toMatchObject({
+      ...edited,
+      description: "Description of a",
+      lastKnownAvailableAt: T3,
+    });
+  });
+
+  it("follows YouTube's title when only the artist and track were edited", async () => {
+    await save(T1, [makeItem("a", 0, { title: "First" })]);
+    await saveManualRecovery("a", { artist: "", track: "My Track", rawTitle: "First" });
+    await save(T2, [makeItem("a", 0, { title: "Second" })]);
+    await save(T3, [makeItem("a", 0, { title: "Third" })]);
+    expect(await db.videoCatalog.get("a")).toMatchObject({
+      rawTitle: "Third",
+      parsedArtist: null,
+      parsedTrack: "My Track",
+    });
+  });
+
+  it("parses a raw title entered on its own, and lets a second edit replace the first", async () => {
+    await save(T1, [makeStub("a", 0, "deleted")]);
+    await saveManualRecovery("a", { artist: "", track: "", rawTitle: "Kavinsky - Nightcall" });
+    expect(await db.videoCatalog.get("a")).toMatchObject({
+      parsedArtist: "Kavinsky",
+      parsedTrack: "Nightcall",
+    });
+    await saveManualRecovery("a", { artist: "Other", track: "Song", rawTitle: "Other - Song" });
+    expect(await db.videoCatalog.get("a")).toMatchObject({
+      rawTitle: "Other - Song",
+      parsedArtist: "Other",
+      recovery: { originalRawTitle: "Deleted video" },
+    });
+  });
+
+  it("keeps notes on an unknown title when Wayback finds it later", async () => {
+    await save(T1, [makeStub("a", 0, "deleted")]);
+    await saveManualRecovery("a", { artist: "", track: "", notes: "Synth, maybe 2010" });
+    expect((await db.videoCatalog.get("a"))?.rawTitle).toBe("Deleted video");
+    await recoverA();
+    expect(await db.videoCatalog.get("a")).toMatchObject({
+      parsedTrack: "Nightcall",
+      recovery: { source: "wayback", notes: "Synth, maybe 2010" },
+    });
+  });
+
+  it("creates an entry for a video that was never cataloged", async () => {
+    await recoverA();
+    expect(await db.videoCatalog.get("a")).toMatchObject({
+      parsedTrack: "Nightcall",
+      firstSeenAt: T2,
+    });
+  });
+});
+
 describe("playlists and snapshots", () => {
   it("records each sync as a snapshot, newest first", async () => {
     await save(T1, [makeItem("a", 0), makeItem("b", 1)]);
@@ -127,9 +259,9 @@ describe("demo playlist", () => {
 
     const diff = diffSnapshots(snapshots[0], snapshots[1], catalog);
     expect(diff.counts).toEqual({
-      all: 14,
+      all: 15,
       active: 9,
-      deletedOrPrivate: 2,
+      deletedOrPrivate: 3,
       removed: 1,
       newlyAdded: 2,
     });

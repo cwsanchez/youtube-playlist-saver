@@ -1,4 +1,10 @@
-import type { CatalogVideo, Snapshot, SnapshotEntry } from "./db";
+import {
+  unknownCatalogVideo,
+  type CatalogVideo,
+  type RecoveryMetadata,
+  type Snapshot,
+  type SnapshotEntry,
+} from "./db";
 import type { Availability } from "./youtube/types";
 
 export type DiffStatus =
@@ -18,6 +24,8 @@ export interface DiffTrackItem {
   addedToPlaylistAt: string | null;
   /** Last-known-good metadata. */
   video: CatalogVideo;
+  /** Set when the title was recovered or edited rather than read from YouTube. */
+  recovery?: RecoveryMetadata;
 }
 
 export interface DiffCounts {
@@ -52,6 +60,7 @@ export function diffSnapshots(
       previousById.get(entry.videoId)?.availability === "available",
     addedToPlaylistAt: entry.addedToPlaylistAt ?? null,
     video: catalog.get(entry.videoId) ?? fallbackCatalogVideo(entry, syncedAt),
+    recovery: catalog.get(entry.videoId)?.recovery,
   });
 
   const currentStatus = (entry: SnapshotEntry): DiffStatus => {
@@ -87,25 +96,5 @@ function fallbackCatalogVideo(entry: SnapshotEntry, syncedAt: string): CatalogVi
       : entry.availability === "private"
         ? "Private video"
         : "Unavailable video");
-  return {
-    videoId: entry.videoId,
-    rawTitle,
-    description: "",
-    channelTitle: "",
-    channelId: "",
-    tags: [],
-    durationSeconds: null,
-    durationIso: null,
-    publishedAt: null,
-    thumbnailUrl: null,
-    viewCount: null,
-    likeCount: null,
-    parsedArtist: null,
-    parsedTrack: null,
-    parseConfidence: "low",
-    parseSource: "title-fallback",
-    firstSeenAt: syncedAt,
-    lastSeenAt: syncedAt,
-    lastKnownAvailableAt: null,
-  };
+  return unknownCatalogVideo(entry.videoId, rawTitle, syncedAt);
 }

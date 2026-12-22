@@ -147,6 +147,12 @@ const ADDED_LATER: DemoTrack[] = [
 
 const ALL_TRACKS = [...FIRST_CAPTURE, ...ADDED_LATER];
 
+/**
+ * An entry that was already deleted at the first sync, so its title was never saved.
+ * The ID is a real, long-archived video ("Me at the zoo") so title recovery has something to find.
+ */
+const LOST_VIDEO_ID = "jNQXAC9IVRw";
+
 /** Fake IDs, shaped like real ones (11 characters). */
 const videoId = (track: DemoTrack) =>
   `demo-${String(ALL_TRACKS.indexOf(track) + 1).padStart(6, "0")}`;
@@ -202,6 +208,11 @@ function stubItem(item: SyncedPageItem, availability: "deleted" | "private"): Sy
   };
 }
 
+function lostItem(position: number, addedAt: string): SyncedPageItem {
+  const stub = stubItem(availableItem(midnightCity, position, addedAt), "deleted");
+  return { ...stub, videoId: LOST_VIDEO_ID };
+}
+
 export function buildDemoSyncs(now = new Date()) {
   const firstSync = new Date(now.getTime() - 30 * DAY_MS).toISOString();
   const secondSync = now.toISOString();
@@ -225,6 +236,9 @@ export function buildDemoSyncs(now = new Date()) {
       return item;
     }
   );
+
+  firstItems.push(lostItem(firstItems.length, firstSync));
+  secondItems.push(lostItem(secondItems.length, firstSync));
 
   return [
     { playlist: metadata(firstItems.length), items: firstItems, syncedAt: firstSync },

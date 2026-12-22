@@ -10,7 +10,13 @@ import {
   parsePlaylistBackup,
   restorePlaylistBackup,
 } from "./backup";
-import { db, getPlaylistWithSnapshots, savePlaylistSyncResult } from "./db";
+import {
+  db,
+  getPlaylistWithSnapshots,
+  saveManualRecovery,
+  savePlaylistSyncResult,
+  saveWaybackRecovery,
+} from "./db";
 import { diffSnapshots } from "./diff";
 import { exportToCsv } from "./export";
 import { makeItem, makeStub, testPlaylist } from "./test-utils";
@@ -129,6 +135,81 @@ describe("restorePlaylistBackup", () => {
     expect(await db.videoCatalog.count()).toBe(650);
     const saved = (await getPlaylistWithSnapshots(testPlaylist.id))!;
     expect(saved.snapshots[0].totalItems).toBe(650);
+  });
+});
+
+describe("recovered titles in backups", () => {
+  const archiveUrl = "https://web.archive.org/web/20200101000000/https://www.youtube.com/watch?v=a";
+  const clear = () => Promise.all(db.tables.map((table) => table.clear()));
+  const saveItems = (syncedAt: string, items: Parameters<typeof savePlaylistSyncResult>[0]["items"]) =>
+    savePlaylistSyncResult({ playlist: testPlaylist, syncedAt, items });
+  const exportJson = async () =>
+    exportToBackupJson((await getPlaylistWithSnapshots(testPlaylist.id))!, T2);
+
+  it("round-trips Wayback and manual recoveries", async () => {
+    await saveItems(T1, [makeStub("a", 0, "deleted"), makeStub("b", 1, "private")]);
+    await saveWaybackRecovery("a", { title: "Kavinsky - Nightcall", archiveUrl });
+    await saveManualRecovery("b", { artist: "HOME", track: "Resonance", notes: "Sure" });
+    const before = await db.videoCatalog.toArray();
+    const json = await exportJson();
+
+    await clear();
+    await restorePlaylistBackup(parsePlaylistBackup(json));
+    expect(await db.videoCatalog.toArray()).toEqual(before);
+  });
+
+  it("restores a backup made before recoveries existed, keeping local ones", async () => {
+    await saveItems(T1, [makeStub("a", 0, "deleted"), makeItem("b", 1)]);
+    const json = await exportJson();
+    expect(json).not.toContain('"recovery"');
+
+    await saveManualRecovery("a", { artist: "HOME", track: "Resonance" });
+    await saveManualRecovery("b", { artist: "Fixed", track: "Name" });
+    const before = await db.videoCatalog.toArray();
+    await restorePlaylistBackup(parsePlaylistBackup(json));
+    expect(await db.videoCatalog.toArray()).toEqual(before);
+
+    await clear();
+    await restorePlaylistBackup(parsePlaylistBackup(json));
+    expect((await db.videoCatalog.get("b"))?.recovery).toBeUndefined();
+  });
+
+  it("prefers metadata from YouTube over a recovered title, even when it is older", async () => {
+    await saveItems(T1, [makeItem("a", 0)]);
+    const json = await exportJson();
+    await clear();
+    await saveItems(T2, [makeStub("a", 0, "deleted")]);
+    await saveWaybackRecovery("a", { title: "Kavinsky - Nightcall", archiveUrl });
+
+    await restorePlaylistBackup(parsePlaylistBackup(json));
+    const video = (await db.videoCatalog.get("a"))!;
+    expect(video.rawTitle).toBe("Artist a - Track a");
+    expect(video.recovery).toBeUndefined();
+  });
+
+  it("keeps the latest of two manual edits", async () => {
+    await saveItems(T1, [makeStub("a", 0, "deleted")]);
+    await saveManualRecovery("a", { artist: "Old", track: "Edit", recoveredAt: T1 });
+    const json = await exportJson();
+    await saveManualRecovery("a", {
+      artist: "New",
+      track: "Edit",
+      rawTitle: "New - Edit",
+      recoveredAt: T2,
+    });
+    await restorePlaylistBackup(parsePlaylistBackup(json));
+    expect((await db.videoCatalog.get("a"))?.parsedArtist).toBe("New");
+  });
+
+  it("drops malformed recoveries and links that do not point to the archive", async () => {
+    await saveItems(T1, [makeItem("a", 0), makeItem("b", 1)]);
+    const backup = JSON.parse(await exportJson());
+    backup.catalog[0].recovery = { source: "guess" };
+    backup.catalog[1].recovery = { source: "wayback", archiveUrl: "javascript:alert(1)" };
+    const { catalog } = parsePlaylistBackup(JSON.stringify(backup));
+    expect(catalog[0].recovery).toBeUndefined();
+    expect(catalog[1].recovery).toMatchObject({ source: "wayback", recoveredAt: T2 });
+    expect(catalog[1].recovery?.archiveUrl).toBeUndefined();
   });
 });
 
