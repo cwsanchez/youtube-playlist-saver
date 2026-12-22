@@ -189,7 +189,9 @@ function TrackDetails({ item, terms }: { item: DiffTrackItem; terms: string[] })
 }
 
 function formatDay(iso: string | null): string | null {
-  return iso && format(iso, "MMM d, yyyy");
+  if (!iso) return null;
+  const parsed = new Date(iso);
+  return Number.isNaN(parsed.getTime()) ? iso : format(parsed, "MMM d, yyyy");
 }
 
 function ExternalLink({ href, children }: { href: string; children: React.ReactNode }) {

@@ -2,15 +2,22 @@
 
 Keep a record of your YouTube playlists that survives deleted videos.
 
-When a video disappears, YouTube replaces it with "Deleted video" and you can no longer tell what it was. This app saves each video's title, description and other details in your browser, then compares syncs to show what was deleted, made private, removed or added.
+When a video disappears, YouTube replaces it with "Deleted video" and you can no longer tell what it was. This app saves each video's title, description and other details in your browser, then compares syncs (or imported exports) to show what was deleted, made private, removed or added.
 
 ## Features
 
-- **Sync public and unlisted playlists** of any size, with live progress and cancel.
+- **Sync public and unlisted playlists** of any size (2,000+ videos), with live progress, cancel, and automatic retry with exponential backoff on HTTP 429 / transient 5xx responses.
 - **Preserved metadata.** A video that disappears never overwrites the title and description you already saved.
 - **Snapshot comparison.** Every sync is a snapshot, and you can compare any two.
+- **3-tab `.xlsx` & `.csv` export.**
+  - **`.xlsx` workbook** with frozen header rows, auto-filters, wrapped full descriptions (never truncated), and 3 sheets: `Tracks` (20 columns including recovery search URLs), `Missing & Changes` (deleted, private, removed, and newly added tracks), and `Summary` (metadata and counts).
+  - **`.csv` export** with UTF-8 BOM for Excel and strict RFC-4180 escaping preserving full multiline descriptions.
+  - Export either the full playlist or the active filtered/search view.
+- **Portable `.json` backup & drag-and-drop Import-to-Diff.**
+  - Export versioned `.json` backups of a playlist's snapshots and catalog, and restore them in any browser without overwriting newer saved metadata with stubs.
+  - Drag and drop (or pick) a previous `.json` backup or `.csv` export to diff it directly against your current playlist snapshot — recovering last-known titles and full descriptions for tracks that disappeared before your first sync in this browser.
 - **Music parsing.** Works out artist and track from YouTube Music credits, `- Topic` channels, video titles, or credits in the description. The original title is always kept.
-- **Search** across titles, artists, channels, tags and full descriptions.
+- **Search & pagination at scale.** Instant search across titles, artists, channels, tags and full descriptions, with client-side pagination (25 / 50 / 100 / 200 per page) and chunked IndexedDB writes for smooth 2,000+ video playlists.
 - **Find elsewhere** links to Spotify, Apple Music, YouTube and SoundCloud.
 - **Demo playlist** that shows all of this without an API key.
 
@@ -52,8 +59,8 @@ If you deploy the app publicly, anyone who can open it can use your quota.
 ```
 Browser                                     Next.js server            YouTube
 sync.ts ── one request per page ──────────► /api/youtube/playlist ──► Data API v3
-   │                                        (adds YOUTUBE_API_KEY)
-   └─ all pages read ─► IndexedDB (Dexie) ─► diff.ts ─► UI
+   │       (with 429/5xx retry)             (adds YOUTUBE_API_KEY)
+   └─ all pages read ─► IndexedDB (Dexie) ─► diff.ts ─► UI / .xlsx / .csv / .json
 ```
 
 The server is a stateless proxy. All saved data lives in IndexedDB, in the `youtube-playlist-saver` database:
@@ -64,9 +71,9 @@ The server is a stateless proxy. All saved data lives in IndexedDB, in the `yout
 | `videoCatalog` | Last known good metadata for each video, shared by all playlists |
 | `snapshots` | The order and availability of a playlist's videos at each sync |
 
-A sync is saved in a single transaction once every page has arrived, so a cancelled or failed sync changes nothing. Deleting a playlist removes its snapshots but keeps its catalog entries, so adding it again can still name lost videos.
+A sync is saved in a single transaction (writing catalog entries in batches of 500) once every page has arrived, so a cancelled or failed sync changes nothing. Deleting a playlist removes its snapshots but keeps its catalog entries, so adding it again can still name lost videos.
 
-Your data belongs to one browser on one device. Clearing site data deletes it, and there is no export yet.
+Your data belongs to one browser on one device — use **Backup `.json`** to move or archive your playlists across browsers, or export to **`.xlsx`** / **`.csv`** for spreadsheets.
 
 ### Comparing snapshots
 

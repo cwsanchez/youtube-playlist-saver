@@ -63,7 +63,9 @@ function ProgressPanel({
       <div className="flex-1 space-y-2">
         <p className="text-sm text-muted-foreground tabular-nums">
           {progress
-            ? `Syncing page ${progress.page} · ${progress.loaded} / ${progress.total} videos…`
+            ? progress.total > 0
+              ? `Syncing page ${progress.page} · ${progress.loaded.toLocaleString("en-US")} / ${progress.total.toLocaleString("en-US")} videos (${percent}%)…`
+              : `Syncing page ${progress.page} · ${progress.loaded.toLocaleString("en-US")} videos…`
             : "Contacting YouTube…"}
         </p>
         <div
