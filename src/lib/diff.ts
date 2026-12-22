@@ -42,7 +42,7 @@ export function diffSnapshots(
   const previousById = new Map(previous?.entries.map((entry) => [entry.videoId, entry]));
   const currentIds = new Set(current.entries.map((entry) => entry.videoId));
 
-  const toItem = (entry: SnapshotEntry, status: DiffStatus): DiffTrackItem => ({
+  const toItem = (entry: SnapshotEntry, status: DiffStatus, syncedAt: string): DiffTrackItem => ({
     videoId: entry.videoId,
     position: entry.position,
     status,
@@ -51,8 +51,7 @@ export function diffSnapshots(
       status === "deleted_or_private" &&
       previousById.get(entry.videoId)?.availability === "available",
     addedToPlaylistAt: entry.addedToPlaylistAt ?? null,
-    // Snapshots and catalog are written in one transaction, so the entry always exists.
-    video: catalog.get(entry.videoId)!,
+    video: catalog.get(entry.videoId) ?? fallbackCatalogVideo(entry, syncedAt),
   });
 
   const currentStatus = (entry: SnapshotEntry): DiffStatus => {
@@ -61,10 +60,10 @@ export function diffSnapshots(
   };
 
   const items = [
-    ...current.entries.map((entry) => toItem(entry, currentStatus(entry))),
+    ...current.entries.map((entry) => toItem(entry, currentStatus(entry), current.syncedAt)),
     ...(previous?.entries ?? [])
       .filter((entry) => !currentIds.has(entry.videoId))
-      .map((entry) => toItem(entry, "removed_from_playlist")),
+      .map((entry) => toItem(entry, "removed_from_playlist", previous!.syncedAt)),
   ];
 
   const count = (status: DiffStatus) => items.filter((item) => item.status === status).length;
@@ -77,5 +76,36 @@ export function diffSnapshots(
       removed: count("removed_from_playlist"),
       newlyAdded: count("newly_added"),
     },
+  };
+}
+
+function fallbackCatalogVideo(entry: SnapshotEntry, syncedAt: string): CatalogVideo {
+  const rawTitle =
+    entry.stubTitle ||
+    (entry.availability === "deleted"
+      ? "Deleted video"
+      : entry.availability === "private"
+        ? "Private video"
+        : "Unavailable video");
+  return {
+    videoId: entry.videoId,
+    rawTitle,
+    description: "",
+    channelTitle: "",
+    channelId: "",
+    tags: [],
+    durationSeconds: null,
+    durationIso: null,
+    publishedAt: null,
+    thumbnailUrl: null,
+    viewCount: null,
+    likeCount: null,
+    parsedArtist: null,
+    parsedTrack: null,
+    parseConfidence: "low",
+    parseSource: "title-fallback",
+    firstSeenAt: syncedAt,
+    lastSeenAt: syncedAt,
+    lastKnownAvailableAt: null,
   };
 }

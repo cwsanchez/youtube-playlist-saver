@@ -87,6 +87,8 @@ export interface PlaylistSyncResult {
   syncedAt?: string;
 }
 
+export const CATALOG_BATCH_SIZE = 500;
+
 /** Stores one completed sync atomically and returns the new snapshot's ID. */
 export function savePlaylistSyncResult({
   playlist,
@@ -95,7 +97,7 @@ export function savePlaylistSyncResult({
 }: PlaylistSyncResult): Promise<number> {
   return db.transaction("rw", db.playlists, db.videoCatalog, db.snapshots, async () => {
     const known = await loadCatalog(items.map((item) => item.videoId));
-    await db.videoCatalog.bulkPut(
+    await bulkPutCatalogChunked(
       items.map((item) => mergeCatalogVideo(known.get(item.videoId), item, syncedAt))
     );
 
@@ -116,6 +118,16 @@ export function savePlaylistSyncResult({
     });
     return snapshotId;
   });
+}
+
+/** Writes catalog entries in fixed-size batches to stay smooth at 2,000+ videos. */
+export async function bulkPutCatalogChunked(
+  videos: CatalogVideo[],
+  batchSize = CATALOG_BATCH_SIZE
+): Promise<void> {
+  for (let i = 0; i < videos.length; i += batchSize) {
+    await db.videoCatalog.bulkPut(videos.slice(i, i + batchSize));
+  }
 }
 
 function toSnapshotEntry(item: SyncedPageItem): SnapshotEntry {
@@ -165,9 +177,16 @@ function mergeCatalogVideo(
   };
 }
 
-async function loadCatalog(videoIds: string[]): Promise<Map<string, CatalogVideo>> {
-  const videos = await db.videoCatalog.bulkGet([...new Set(videoIds)]);
-  return new Map(videos.filter((v) => v !== undefined).map((v) => [v.videoId, v]));
+export async function loadCatalog(videoIds: string[]): Promise<Map<string, CatalogVideo>> {
+  const uniqueIds = [...new Set(videoIds)];
+  const map = new Map<string, CatalogVideo>();
+  for (let i = 0; i < uniqueIds.length; i += CATALOG_BATCH_SIZE) {
+    const chunk = await db.videoCatalog.bulkGet(uniqueIds.slice(i, i + CATALOG_BATCH_SIZE));
+    for (const video of chunk) {
+      if (video !== undefined) map.set(video.videoId, video);
+    }
+  }
+  return map;
 }
 
 function snapshotsNewestFirst(playlistId: string) {
