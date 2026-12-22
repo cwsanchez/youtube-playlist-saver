@@ -16,7 +16,7 @@ const geistMono = Geist_Mono({
 export const metadata: Metadata = {
   title: "YouTube Playlist Saver",
   description:
-    "Save and track YouTube playlists. Preserve video metadata even after deletion.",
+    "Keep YouTube playlist titles and descriptions in your browser, even after videos disappear.",
 };
 
 export default function RootLayout({
@@ -31,7 +31,7 @@ export default function RootLayout({
     >
       <body className="min-h-full flex flex-col bg-background text-foreground">
         {children}
-        <Toaster richColors position="bottom-right" />
+        <Toaster theme="dark" richColors position="bottom-right" />
       </body>
     </html>
   );

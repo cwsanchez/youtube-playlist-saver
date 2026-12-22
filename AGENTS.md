@@ -4,7 +4,7 @@
 
 ### Project Overview
 
-YouTube Playlist Saver — a Next.js 15 (App Router, TypeScript) app that saves YouTube playlist/channel metadata to Supabase (Postgres). Dark-mode-first UI with shadcn/ui + Tailwind CSS v4.
+YouTube Playlist Saver — a local-first Next.js 16 (App Router, TypeScript) app that saves YouTube playlist metadata to IndexedDB (Dexie) in the browser. There is no server database. Dark-mode UI with Tailwind CSS v4 and a few shadcn/ui components.
 
 ### Services
 
@@ -14,38 +14,38 @@ YouTube Playlist Saver — a Next.js 15 (App Router, TypeScript) app that saves 
 
 ### Prerequisites
 
-- **Node.js 18+**
-- **Environment variables**: `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `YOUTUBE_API_KEY` — set in `.env.local`.
-- **Supabase tables**: Run `supabase/migrations/001_initial_schema.sql` in the Supabase SQL Editor before first use.
+- **Node.js 22.22.2+ or 24.15+**
+- **Environment variable**: `YOUTUBE_API_KEY` in `.env.local`. Optional: without it, use "Load Demo Playlist".
 
 ### Gotchas
 
-- YouTube API calls are server-side only (Server Actions in `src/app/actions/youtube.ts`).
-- The `SUPABASE_SERVICE_ROLE_KEY` is never exposed to the client.
-- Legacy Python/Streamlit/Flask code lives in `/legacy/` for reference.
+- YouTube API calls happen only in the route handlers under `src/app/api/youtube/`. Never expose the key to the client.
+- `videoCatalog` must never lose real metadata: a "Deleted video" or "Private video" stub may not overwrite an existing entry (see `mergeCatalogVideo` in `src/lib/db.ts`).
+- Changing the Dexie schema requires a new `db.version(n)`; users have data in their browsers.
+- Legacy Python/Streamlit/Flask code lives in `/legacy/` for reference. Do not edit it.
 
 ### Lint / Test / Build
 
-- **Lint**: `npm run lint` (ESLint + Next.js rules)
+- **Lint**: `npm run lint`
+- **Test**: `npm test` (Vitest; IndexedDB is faked with `fake-indexeddb`)
 - **Build**: `npm run build`
-- **No automated test suite** currently. Test manually via the dev server.
 
 ### Project Structure
 
 ```
 src/
   app/
-    page.tsx              # Homepage / Dashboard
-    [playlistId]/page.tsx # Playlist detail
-    actions/youtube.ts    # Server Actions
-    layout.tsx            # Root layout (dark mode, Toaster)
+    page.tsx              # Single page; the open playlist is in ?playlist=<id>
+    api/youtube/          # status and playlist route handlers
   components/             # UI components
+  hooks/                  # Sync state, selected playlist
   lib/
-    supabase/             # Supabase client (server + browser)
-    youtube/              # YouTube API, URL parsing, types
-    format.ts             # Formatting utilities
-    utils.ts              # shadcn utils
-supabase/
-  migrations/             # SQL migration files
+    db.ts                 # Dexie schema and queries
+    diff.ts               # Snapshot comparison
+    music-parser.ts       # Artist/track parsing, search links
+    search.ts             # Track search
+    sync.ts               # Client-side paginated sync
+    demo-data.ts          # Demo playlist
+    youtube/              # YouTube API client, URL parsing, types
 legacy/                   # Old Python/Streamlit/Flask code
 ```

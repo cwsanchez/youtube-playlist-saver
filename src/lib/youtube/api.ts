@@ -1,119 +1,252 @@
-import type {
-  YouTubePlaylistResponse,
-  YouTubePlaylistItemsResponse,
-  YouTubeVideosResponse,
-  YouTubeChannelResponse,
-  YouTubeErrorResponse,
+import { parseIsoDuration } from "@/lib/format";
+import {
+  isStubTitle,
+  type Availability,
+  type PlaylistMetadata,
+  type PlaylistPage,
+  type SyncedPageItem,
 } from "./types";
 
-const YT_API_BASE = "https://www.googleapis.com/youtube/v3";
+const API_BASE = "https://www.googleapis.com/youtube/v3";
+const PAGE_SIZE = 50;
 
-function getApiKey(): string {
-  const key = process.env.YOUTUBE_API_KEY;
-  if (!key) throw new Error("Missing YOUTUBE_API_KEY environment variable");
-  return key;
-}
-
-function buildParams(
-  parts: string[],
-  extra: Record<string, string | number | undefined>
-): URLSearchParams {
-  const params = new URLSearchParams();
-  params.set("part", parts.join(","));
-  params.set("key", getApiKey());
-  for (const [k, v] of Object.entries(extra)) {
-    if (v !== undefined) params.set(k, String(v));
+export class YouTubeApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly code: string
+  ) {
+    super(message);
   }
-  return params;
 }
 
-async function ytFetch<T>(endpoint: string, params: URLSearchParams): Promise<T> {
-  const url = `${YT_API_BASE}/${endpoint}?${params.toString()}`;
-  const res = await fetch(url, {
-    headers: { Accept: "application/json" },
-    next: { revalidate: 0 },
-  });
+// The subset of YouTube Data API v3 responses this app reads.
 
-  const data = await res.json();
+type Thumbnails = Partial<
+  Record<"default" | "medium" | "high" | "standard" | "maxres", { url: string }>
+>;
 
-  if ("error" in data) {
-    const err = data as YouTubeErrorResponse;
-    const msg = err.error.message || "Unknown YouTube API error";
-    const code = err.error.code;
-    if (code === 403 && msg.toLowerCase().includes("quota")) {
-      throw new Error(
-        "YouTube API quota exceeded. Please wait or increase your quota."
-      );
-    }
-    throw new Error(`YouTube API error (${code}): ${msg}`);
-  }
-
-  return data as T;
+interface PlaylistResource {
+  id: string;
+  snippet: {
+    title: string;
+    description: string;
+    channelTitle: string;
+    thumbnails?: Thumbnails;
+  };
+  contentDetails: { itemCount: number };
 }
 
-export async function fetchPlaylist(playlistId: string): Promise<YouTubePlaylistResponse> {
-  const params = buildParams(["snippet", "contentDetails"], { id: playlistId });
-  return ytFetch<YouTubePlaylistResponse>("playlists", params);
+interface PlaylistItemResource {
+  snippet: {
+    title: string;
+    description: string;
+    position: number;
+    publishedAt?: string;
+    videoOwnerChannelTitle?: string;
+    videoOwnerChannelId?: string;
+    thumbnails?: Thumbnails;
+  };
+  contentDetails: { videoId: string; videoPublishedAt?: string };
+  status?: { privacyStatus?: string };
 }
 
-export async function fetchPlaylistVideoIds(playlistId: string): Promise<string[]> {
-  const allIds: string[] = [];
-  let pageToken: string | undefined;
-
-  do {
-    const params = buildParams(["contentDetails"], {
-      playlistId,
-      maxResults: 50,
-      pageToken,
-    });
-    const data = await ytFetch<YouTubePlaylistItemsResponse>("playlistItems", params);
-
-    for (const item of data.items) {
-      if (item.kind === "youtube#playlistItem") {
-        allIds.push(item.contentDetails.videoId);
-      }
-    }
-    pageToken = data.nextPageToken;
-  } while (pageToken);
-
-  return allIds;
+interface VideoResource {
+  id: string;
+  snippet: {
+    title: string;
+    description: string;
+    channelTitle: string;
+    channelId: string;
+    publishedAt: string;
+    tags?: string[];
+    thumbnails?: Thumbnails;
+  };
+  contentDetails?: { duration?: string };
+  statistics?: { viewCount?: string; likeCount?: string };
 }
 
-function chunks<T>(arr: T[], size: number): T[][] {
-  const result: T[][] = [];
-  for (let i = 0; i < arr.length; i += size) {
-    result.push(arr.slice(i, i + size));
-  }
-  return result;
+interface ListResponse<T> {
+  items?: T[];
+  nextPageToken?: string;
+  pageInfo?: { totalResults: number };
 }
 
-export async function fetchVideos(videoIds: string[]): Promise<YouTubeVideosResponse> {
-  if (videoIds.length === 0) return { kind: "", etag: "", pageInfo: { totalResults: 0, resultsPerPage: 0 }, items: [] };
-
-  const allItems: YouTubeVideosResponse["items"] = [];
-
-  for (const chunk of chunks(videoIds, 50)) {
-    const params = buildParams(["snippet", "contentDetails", "statistics"], {
-      id: chunk.join(","),
-      maxResults: 50,
-    });
-    const data = await ytFetch<YouTubeVideosResponse>("videos", params);
-    allItems.push(...data.items);
-  }
-
-  return {
-    kind: "youtube#videoListResponse",
-    etag: "",
-    pageInfo: { totalResults: allItems.length, resultsPerPage: 50 },
-    items: allItems,
+interface ErrorResponse {
+  error?: {
+    message?: string;
+    errors?: { reason?: string }[];
+    details?: { reason?: string }[];
   };
 }
 
-export async function fetchChannel(channelId: string): Promise<YouTubeChannelResponse> {
-  const params = buildParams(["snippet"], { id: channelId });
-  return ytFetch<YouTubeChannelResponse>("channels", params);
+function toApiError(status: number, body: ErrorResponse | null): YouTubeApiError {
+  const reasons = [...(body?.error?.errors ?? []), ...(body?.error?.details ?? [])]
+    .map((e) => e.reason ?? "")
+    .join(" ");
+
+  if (/API_KEY_INVALID|keyInvalid|accessNotConfigured|SERVICE_DISABLED|API_KEY_\w+_BLOCKED/.test(reasons)) {
+    return new YouTubeApiError(
+      "YouTube rejected the server's API key. Check that YOUTUBE_API_KEY is correct and that YouTube Data API v3 is enabled for it.",
+      503,
+      "api_key_rejected"
+    );
+  }
+  if (status === 429 || /quota|limitExceeded/i.test(reasons)) {
+    return new YouTubeApiError(
+      "The YouTube API quota is used up. It resets at midnight Pacific time, so try again later.",
+      429,
+      "quota_exceeded"
+    );
+  }
+  if (status === 404) return playlistNotFound();
+  if (status === 403) {
+    return new YouTubeApiError(
+      "YouTube refused access to this playlist. Only public and unlisted playlists can be synced.",
+      403,
+      "playlist_forbidden"
+    );
+  }
+  if (/invalidPageToken/.test(reasons)) {
+    return new YouTubeApiError(
+      "The playlist page link is invalid or has expired. Start the sync again.",
+      400,
+      "invalid_page_token"
+    );
+  }
+  return new YouTubeApiError(
+    `YouTube returned an unexpected error: ${body?.error?.message ?? `HTTP ${status}`}`,
+    502,
+    "youtube_error"
+  );
 }
 
-export async function fetchSingleVideo(videoId: string): Promise<YouTubeVideosResponse> {
-  return fetchVideos([videoId]);
+function playlistNotFound(): YouTubeApiError {
+  return new YouTubeApiError(
+    "Playlist not found. It may be private or deleted, or the link may be wrong. Private playlists must be set to unlisted first.",
+    404,
+    "playlist_not_found"
+  );
+}
+
+async function ytList<T>(
+  apiKey: string,
+  resource: string,
+  params: Record<string, string>
+): Promise<ListResponse<T>> {
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}/${resource}?${new URLSearchParams(params)}`, {
+      headers: { "X-Goog-Api-Key": apiKey },
+      cache: "no-store",
+    });
+  } catch {
+    throw new YouTubeApiError(
+      "Could not reach YouTube. Check the server's internet connection and try again.",
+      502,
+      "youtube_unreachable"
+    );
+  }
+  const body = await res.json().catch(() => null);
+  if (!res.ok || !body) throw toApiError(res.status, body);
+  return body;
+}
+
+async function fetchPlaylist(apiKey: string, id: string): Promise<PlaylistMetadata> {
+  const { items = [] } = await ytList<PlaylistResource>(apiKey, "playlists", {
+    part: "snippet,contentDetails",
+    id,
+  });
+  if (items.length === 0) throw playlistNotFound();
+  const [{ snippet, contentDetails }] = items;
+  return {
+    id,
+    title: snippet.title,
+    description: snippet.description,
+    channelTitle: snippet.channelTitle,
+    thumbnailUrl: pickThumbnail(snippet.thumbnails),
+    itemCount: contentDetails.itemCount,
+  };
+}
+
+async function fetchVideos(
+  apiKey: string,
+  videoIds: string[]
+): Promise<Map<string, VideoResource>> {
+  if (videoIds.length === 0) return new Map();
+  const { items = [] } = await ytList<VideoResource>(apiKey, "videos", {
+    part: "snippet,contentDetails,statistics",
+    id: videoIds.join(","),
+  });
+  return new Map(items.map((v) => [v.id, v]));
+}
+
+export async function fetchPlaylistPage(
+  apiKey: string,
+  playlistId: string,
+  pageToken?: string
+): Promise<PlaylistPage> {
+  const [playlist, page] = await Promise.all([
+    pageToken ? undefined : fetchPlaylist(apiKey, playlistId),
+    ytList<PlaylistItemResource>(apiKey, "playlistItems", {
+      part: "snippet,contentDetails,status",
+      playlistId,
+      maxResults: String(PAGE_SIZE),
+      ...(pageToken && { pageToken }),
+    }),
+  ]);
+
+  const items = page.items ?? [];
+  const videos = await fetchVideos(apiKey, [
+    ...new Set(items.map((i) => i.contentDetails.videoId)),
+  ]);
+
+  return {
+    playlist,
+    items: items.map((i) => mergeItem(i, videos.get(i.contentDetails.videoId))),
+    nextPageToken: page.nextPageToken,
+    totalResults: page.pageInfo?.totalResults,
+  };
+}
+
+function classify(item: PlaylistItemResource, video?: VideoResource): Availability {
+  if (video && !isStubTitle(video.snippet.title)) return "available";
+  const { title } = item.snippet;
+  const privacyStatus = item.status?.privacyStatus;
+  if (title === "Deleted video" || privacyStatus === "privacyStatusUnspecified") return "deleted";
+  if (title === "Private video" || privacyStatus === "private") return "private";
+  return "unavailable";
+}
+
+function mergeItem(item: PlaylistItemResource, video?: VideoResource): SyncedPageItem {
+  const { snippet, contentDetails, status } = item;
+  const durationIso = video?.contentDetails?.duration ?? null;
+  return {
+    videoId: contentDetails.videoId,
+    position: snippet.position,
+    availability: classify(item, video),
+    privacyStatus: status?.privacyStatus ?? null,
+    addedToPlaylistAt: snippet.publishedAt ?? null,
+    title: video?.snippet.title ?? snippet.title,
+    description: video?.snippet.description ?? snippet.description,
+    channelTitle: video?.snippet.channelTitle ?? snippet.videoOwnerChannelTitle ?? "",
+    channelId: video?.snippet.channelId ?? snippet.videoOwnerChannelId ?? "",
+    tags: video?.snippet.tags ?? [],
+    durationIso,
+    durationSeconds: durationIso ? parseIsoDuration(durationIso) : null,
+    publishedAt: video?.snippet.publishedAt ?? contentDetails.videoPublishedAt ?? null,
+    thumbnailUrl: pickThumbnail(video?.snippet.thumbnails ?? snippet.thumbnails),
+    viewCount: toCount(video?.statistics?.viewCount),
+    likeCount: toCount(video?.statistics?.likeCount),
+  };
+}
+
+/** Prefers the 320x180 image: sharp enough for lists, and never letterboxed. */
+function pickThumbnail(thumbnails: Thumbnails = {}): string | null {
+  const { medium, high, standard, maxres } = thumbnails;
+  return (medium ?? high ?? standard ?? maxres ?? thumbnails.default)?.url ?? null;
+}
+
+function toCount(value?: string): number | null {
+  return value === undefined ? null : Number(value);
 }
