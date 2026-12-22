@@ -1,109 +1,89 @@
 # YouTube Playlist Saver
 
-A modern web app to save, track, and preserve YouTube playlist metadata. Built with **Next.js 15**, **Supabase**, and **Tailwind CSS**.
+Keep a record of your YouTube playlists that survives deleted videos.
 
-Paste a YouTube playlist URL, and the app fetches all video metadata (title, description, thumbnails, view/like counts, duration) and stores it in Supabase. Even if videos are later removed from the playlist, their data is preserved with a soft-delete timestamp.
+When a video disappears, YouTube replaces it with "Deleted video" and you can no longer tell what it was. This app saves each video's title, description and other details in your browser, then compares syncs to show what was deleted, made private, removed or added.
 
 ## Features
 
-- **Auto-detect** playlist or video URLs/IDs
-- **Full metadata** preservation (title, description, thumbnail, stats, duration)
-- **Soft-delete tracking** — removed videos are marked, not lost
-- **Refresh** playlists to detect newly added or removed videos
-- **Search & filter** saved playlists
-- **Dark mode** by default with a modern, responsive UI
-- **Pagination** for large playlists
+- **Sync public and unlisted playlists** of any size, with live progress and cancel.
+- **Preserved metadata.** A video that disappears never overwrites the title and description you already saved.
+- **Snapshot comparison.** Every sync is a snapshot, and you can compare any two.
+- **Music parsing.** Works out artist and track from YouTube Music credits, `- Topic` channels, video titles, or credits in the description. The original title is always kept.
+- **Search** across titles, artists, channels, tags and full descriptions.
+- **Find elsewhere** links to Spotify, Apple Music, YouTube and SoundCloud.
+- **Demo playlist** that shows all of this without an API key.
 
-## Tech Stack
+## Getting started
 
-| Layer | Technology |
-|-------|-----------|
-| Framework | Next.js 15 (App Router, RSC, TypeScript) |
-| UI | Tailwind CSS v4 + shadcn/ui |
-| Database | Supabase (Postgres) |
-| API | YouTube Data API v3 (server-side only) |
-| Deployment | Vercel |
-
-## Getting Started
-
-### Prerequisites
-
-- Node.js 18+
-- A [Supabase](https://supabase.com) project
-- A [YouTube Data API v3](https://console.cloud.google.com/apis/library/youtube.googleapis.com) key
-
-### 1. Clone & Install
+You need Node.js 22.22.2 or newer (or 24.15 or newer).
 
 ```bash
-git clone https://github.com/cwsanchez/youtube-playlist-saver.git
-cd youtube-playlist-saver
 npm install
-```
-
-### 2. Set Up Supabase
-
-Run the SQL migration in your Supabase SQL Editor (Dashboard → SQL Editor):
-
-```sql
--- Copy the contents of supabase/migrations/001_initial_schema.sql
-```
-
-Or use the Supabase CLI:
-
-```bash
-supabase db push
-```
-
-### 3. Configure Environment Variables
-
-Copy `.env.example` to `.env.local` and fill in your keys:
-
-```bash
-cp .env.example .env.local
-```
-
-| Variable | Description |
-|----------|-------------|
-| `NEXT_PUBLIC_SUPABASE_URL` | Your Supabase project URL |
-| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Supabase anon/public key |
-| `SUPABASE_SERVICE_ROLE_KEY` | Supabase service role key (server-only) |
-| `YOUTUBE_API_KEY` | YouTube Data API v3 key |
-
-### 4. Run Development Server
-
-```bash
+cp .env.example .env.local   # then add your key
 npm run dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000).
+Open [http://localhost:3000](http://localhost:3000). To try the app without a key, click **Load Demo Playlist**.
 
-## Deploy to Vercel
+### YouTube API key
 
-1. Push to GitHub
-2. Import in [Vercel](https://vercel.com/new)
-3. Add the four environment variables above
-4. Deploy
+`YOUTUBE_API_KEY` is the only environment variable.
 
-## Database Schema
+1. Create a project in the [Google Cloud Console](https://console.cloud.google.com/).
+2. Enable [YouTube Data API v3](https://console.cloud.google.com/apis/library/youtube.googleapis.com).
+3. Create an API key and put it in `.env.local`.
+
+The key stays on the server. An API key cannot read private playlists, so set those to unlisted before syncing. A sync uses about two quota units per 50 videos; the free default quota is 10,000 units a day.
+
+If you deploy the app publicly, anyone who can open it can use your quota.
+
+## Commands
+
+| Command | Purpose |
+|---------|---------|
+| `npm run dev` | Start the development server |
+| `npm test` | Run the Vitest suite |
+| `npm run lint` | Run ESLint |
+| `npm run build` | Build for production |
+
+## How it works
 
 ```
-channels       playlists           videos              playlists_videos
-──────────     ─────────────       ──────────          ────────────────
-id (PK)        id (PK)             id (PK)             playlist_id (FK)
-name           name                name                video_id (FK)
-created_at     description         description         removed_at
-               channel_id (FK)     channel_id (FK)
-               last_fetched        thumbnail_url
-               created_at          published_at
-                                   view_count
-                                   like_count
-                                   duration
-                                   created_at
+Browser                                     Next.js server            YouTube
+sync.ts ── one request per page ──────────► /api/youtube/playlist ──► Data API v3
+   │                                        (adds YOUTUBE_API_KEY)
+   └─ all pages read ─► IndexedDB (Dexie) ─► diff.ts ─► UI
 ```
 
-## Legacy Code
+The server is a stateless proxy. All saved data lives in IndexedDB, in the `youtube-playlist-saver` database:
 
-The original Python/Streamlit/Flask application is preserved in the `/legacy/` folder for reference.
+| Table | Contents |
+|-------|----------|
+| `playlists` | Playlist details and last sync time |
+| `videoCatalog` | Last known good metadata for each video, shared by all playlists |
+| `snapshots` | The order and availability of a playlist's videos at each sync |
+
+A sync is saved in a single transaction once every page has arrived, so a cancelled or failed sync changes nothing. Deleting a playlist removes its snapshots but keeps its catalog entries, so adding it again can still name lost videos.
+
+Your data belongs to one browser on one device. Clearing site data deletes it, and there is no export yet.
+
+### Comparing snapshots
+
+Each track gets exactly one status, so the counts add up to **All**:
+
+| Status | Meaning |
+|--------|---------|
+| Active | Available, and also in the earlier snapshot (or there is no earlier snapshot) |
+| Newly Added | Available, and not in the earlier snapshot |
+| Deleted / Private | Still in the playlist, but no longer viewable |
+| Removed | In the earlier snapshot, but no longer in the playlist |
+
+## Moving from the Supabase version
+
+Earlier versions stored playlists in Supabase. That has been replaced by IndexedDB, so no database or account is needed. Existing Supabase data is not imported; sync your playlists again to save them locally.
+
+The original Python app is kept in `legacy/` for reference.
 
 ## License
 
