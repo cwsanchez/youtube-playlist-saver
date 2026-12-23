@@ -53,6 +53,73 @@ describe("parseMusic", () => {
     expect(parseMusic({ title })).toMatchObject({ artist, track, source: "title-separator" });
   });
 
+  it.each([
+    // Noise containing a dash, and quoted tracks.
+    ['King Lil G "Ignorance" (WSHH Exclusive - Official Music Video)', "King Lil G", "Ignorance"],
+    ['Artist "Track Name" feat. Someone (Official Video)', "Artist", "Track Name"],
+    ["Artist “Track Name” [Official Audio]", "Artist", "Track Name"],
+    ['Artist "One - Two"', "Artist", "One - Two"],
+    ["Artist (Some - Alias) - Track", "Artist (Some - Alias)", "Track"],
+    // No space before the dash.
+    ["Metallica- The Unforgiven II", "Metallica", "The Unforgiven II"],
+    ["GERM- HELLCAT ft. SHAKEWELL", "GERM", "HELLCAT ft. SHAKEWELL"],
+    ["Viper- I Ball For Gunshots", "Viper", "I Ball For Gunshots"],
+    ["Jimmy Eat World- The Middle HQ", "Jimmy Eat World", "The Middle"],
+    ["XXXTENTACION- RUN UP ON ME", "XXXTENTACION", "RUN UP ON ME"],
+    // Hyphenated names stay whole.
+    ["Jay-Z- 99 Problems", "Jay-Z", "99 Problems"],
+    ["Frank Ocean - Self-Control", "Frank Ocean", "Self-Control"],
+    ["Twenty One Pilots - Stressed Out", "Twenty One Pilots", "Stressed Out"],
+    // Other bracket and quality noise.
+    ["A - Song {OFFICIAL MUSIC VIDEO}", "A", "Song"],
+    ["A - Song [Official Audio}", "A", "Song"],
+    ["A - Song [ Official Music Video ]", "A", "Song"],
+    ["A - Song (Official Visual)", "A", "Song"],
+    ["A - Song (Official English Dub Music Video)", "A", "Song"],
+    ["A - Song [4K UPGRADE]", "A", "Song"],
+    ["A - Song Official Video HD", "A", "Song"],
+    ["A - HD", "A", "HD"],
+  ])("handles the real-world title %j", (title, artist, track) => {
+    expect(parseMusic({ title })).toMatchObject({ artist, track, source: "title-separator" });
+  });
+
+  it.each([
+    ["FACE - BROCKHAMPTON", "BROCKHAMPTON", "BROCKHAMPTON", "FACE"],
+    [
+      "Faint (Official Music Video) [4K UPGRADE] – Linkin Park",
+      "Linkin Park",
+      "Linkin Park",
+      "Faint",
+    ],
+    ["Faint - Linkin Park", "LinkinParkVEVO", "Linkin Park", "Faint"],
+    ["Avalon | Roxy Music", "Roxy Music Official", "Roxy Music", "Avalon"],
+    // Already in the usual order, or the channel says nothing about it.
+    ["BROCKHAMPTON - FACE", "BROCKHAMPTON", "BROCKHAMPTON", "FACE"],
+    ["Metallica - Metallica", "Metallica", "Metallica", "Metallica"],
+    ["Kavinsky - Nightcall", "Some Uploader", "Kavinsky", "Nightcall"],
+    ["Kavinsky - !!!", "Music", "Kavinsky", "!!!"],
+  ])("orders %j from channel %j", (title, channelTitle, artist, track) => {
+    expect(parseMusic({ title, channelTitle })).toMatchObject({ artist, track });
+  });
+
+  it.each(["Self-Control", "Jay-Z", 'Reacting to "Ignorance" for the first time'])(
+    "does not split %j",
+    (title) => {
+      expect(parseMusic({ title })).toMatchObject({ track: title, source: "title-fallback" });
+    }
+  );
+
+  it.each([
+    ["Midnight Tokyo 真夜中の東京 -- *°:⋆ₓₒ Deko", "Deko"],
+    ["If MF DOOM Was On “Infinity (888)”", "worm"],
+  ])("keeps %j whole and credits the channel", (title, channelTitle) => {
+    expect(parseMusic({ title, channelTitle })).toMatchObject({
+      artist: channelTitle,
+      track: title,
+      source: "title-fallback",
+    });
+  });
+
   it("is less sure when the separator is ambiguous", () => {
     expect(parseMusic({ title: "A - B" }).confidence).toBe("high");
     expect(parseMusic({ title: "A | B" }).confidence).toBe("medium");

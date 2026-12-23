@@ -2,7 +2,13 @@ import "fake-indexeddb/auto";
 import ExcelJS from "exceljs";
 import { beforeEach, describe, expect, it } from "vitest";
 import { exportToBackupJson, parseCsv, parseCsvExport } from "./backup";
-import { db, getPlaylistWithSnapshots, savePlaylistSyncResult } from "./db";
+import {
+  db,
+  getPlaylistWithSnapshots,
+  saveManualRecovery,
+  savePlaylistSyncResult,
+  saveWaybackRecovery,
+} from "./db";
 import { DEMO_PLAYLIST_ID, loadDemoPlaylist } from "./demo-data";
 import { diffSnapshots } from "./diff";
 import {
@@ -105,9 +111,9 @@ describe("exportToXlsx", () => {
     expect(summaryMap.get("Current Snapshot Synced At")).toBe(current.syncedAt);
     expect(summaryMap.get("Compared Against Snapshot Synced At")).toBe(previous.syncedAt);
     expect(summaryMap.get("Export Scope")).toBe("All tracks");
-    expect(summaryMap.get("Total Rows Exported")).toBe(14);
+    expect(summaryMap.get("Total Rows Exported")).toBe(15);
     expect(summaryMap.get("Active Count")).toBe(9);
-    expect(summaryMap.get("Deleted / Private Count")).toBe(2);
+    expect(summaryMap.get("Deleted / Private Count")).toBe(3);
     expect(summaryMap.get("Removed Count")).toBe(1);
     expect(summaryMap.get("Newly Added Count")).toBe(2);
     expect(summaryMap.get("Exported At")).toBe(exportedAt);
@@ -146,6 +152,63 @@ describe("exportToCsv", () => {
     const parsed = parseCsvExport(csv, "tricky.csv");
     expect(parsed.trackCount).toBe(1);
     expect(parsed.catalog.get("vid-tricky")?.description).toBe(trickyDescription);
+  });
+});
+
+describe("recovered titles", () => {
+  it("exports titles, sources, notes and archive URLs to .xlsx and .csv, and reads them back", async () => {
+    const archiveUrl =
+      "https://web.archive.org/web/20200101000000/https://www.youtube.com/watch?v=wb";
+    await savePlaylistSyncResult({
+      playlist: testPlaylist,
+      items: [makeStub("wb", 0, "deleted"), makeStub("me", 1, "private"), makeItem("ok", 2)],
+    });
+    await saveWaybackRecovery("wb", { title: "Kavinsky - Nightcall", archiveUrl });
+    await saveManualRecovery("me", { artist: "HOME", track: "Resonance", notes: "Sure, 100%" });
+
+    const saved = (await getPlaylistWithSnapshots(testPlaylist.id))!;
+    const { items } = diffSnapshots(saved.snapshots[0], null, saved.catalog);
+    expect(items.map((item) => item.recovery?.source)).toEqual(["wayback", "manual", undefined]);
+
+    const expected = [
+      ["Kavinsky", "Nightcall", "Kavinsky - Nightcall", "wayback", "", archiveUrl],
+      ["HOME", "Resonance", "HOME - Resonance", "manual", "Sure, 100%", ""],
+    ];
+    const columns = [
+      "Artist",
+      "Track",
+      "Raw YouTube Title",
+      "Recovery Source",
+      "Recovery Notes",
+      "Archive URL",
+    ].map((header) => TRACK_HEADERS.indexOf(header));
+
+    const csv = exportToCsv(items);
+    const csvRows = parseCsv(csv).slice(1);
+    expect(csvRows.slice(0, 2).map((row) => columns.map((col) => row[col]))).toEqual(expected);
+    expect(columns.slice(3).map((col) => csvRows[2][col])).toEqual(["", "", ""]);
+
+    const { catalog } = parseCsvExport(csv, "export.csv");
+    expect(catalog.get("wb")?.recovery).toMatchObject({ source: "wayback", archiveUrl });
+    expect(catalog.get("me")?.recovery).toMatchObject({ source: "manual", notes: "Sure, 100%" });
+    expect(catalog.get("ok")?.recovery).toBeUndefined();
+
+    const bytes = await exportToXlsx({
+      playlist: saved.playlist,
+      items,
+      currentSnapshotSyncedAt: saved.snapshots[0].syncedAt,
+      comparedAgainstSyncedAt: null,
+      scope: "All tracks",
+    });
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(Buffer.from(bytes) as never);
+    for (const name of [SHEET_NAMES.tracks, SHEET_NAMES.missingAndChanges]) {
+      const sheet = workbook.getWorksheet(name)!;
+      const cells = [2, 3].map((row) =>
+        columns.map((col) => String(sheet.getRow(row).getCell(col + 1).value ?? ""))
+      );
+      expect(cells).toEqual(expected);
+    }
   });
 });
 

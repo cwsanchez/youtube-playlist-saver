@@ -10,6 +10,7 @@ import {
   Download,
   FileJson,
   FileSpreadsheet,
+  History,
   Loader2,
   RefreshCw,
   Trash2,
@@ -21,6 +22,8 @@ import { ImportDropzone } from "@/components/import-dropzone";
 import { TrackRow } from "@/components/track-row";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { formatRetryTime, useArchiveGate } from "@/hooks/use-archive-gate";
+import { useBatchRecovery, type BatchRecoveryState } from "@/hooks/use-batch-recovery";
 import {
   exportToBackupJson,
   mergeComparisonCatalogs,
@@ -30,6 +33,7 @@ import {
 } from "@/lib/backup";
 import {
   getPlaylistWithSnapshots,
+  loadCatalog,
   type PlaylistWithSnapshots,
   type PlaylistWithStats,
   type Snapshot,
@@ -45,6 +49,7 @@ import {
   type ExportScope,
 } from "@/lib/export";
 import { plural } from "@/lib/format";
+import { needsTitleRecovery } from "@/lib/recovery-links";
 import { searchTerms, searchTracks } from "@/lib/search";
 import { cn } from "@/lib/utils";
 
@@ -173,10 +178,20 @@ function SnapshotTracks({ playlist, snapshots, catalog, onSelectPlaylist }: Snap
       : (snapshots.find((s) => s.id === previousId) ?? null);
 
   const effectivePrevious = importedComparison ? importedComparison.snapshot : savedPrevious;
+  // Imported videos may not be in any snapshot here, so read edits made to them separately.
+  const editedImports = useLiveQuery(
+    () => importedComparison && loadCatalog([...importedComparison.catalog.keys()]),
+    [importedComparison]
+  );
   const effectiveCatalog = useMemo(
     () =>
-      importedComparison ? mergeComparisonCatalogs(catalog, importedComparison.catalog) : catalog,
-    [catalog, importedComparison]
+      importedComparison
+        ? mergeComparisonCatalogs(
+            new Map([...(editedImports ?? []), ...catalog]),
+            importedComparison.catalog
+          )
+        : catalog,
+    [catalog, editedImports, importedComparison]
   );
 
   const diff = useMemo(
@@ -191,6 +206,13 @@ function SnapshotTracks({ playlist, snapshots, catalog, onSelectPlaylist }: Snap
       ),
     [diff, status, deferredQuery]
   );
+  const missingTitleIds = useMemo(() => {
+    const unchecked = diff.items.filter(
+      (item) => needsTitleRecovery(item) && item.video.recoveryStatus !== "none"
+    );
+    return [...new Set(unchecked.map((item) => item.videoId))];
+  }, [diff]);
+  const batch = useBatchRecovery();
   const terms = useMemo(() => searchTerms(deferredQuery), [deferredQuery]);
 
   const isFiltered = status !== null || query.trim().length > 0;
@@ -560,6 +582,15 @@ function SnapshotTracks({ playlist, snapshots, catalog, onSelectPlaylist }: Snap
         </Button>
       </div>
 
+      {(missingTitleIds.length > 0 || batch.state) && (
+        <RecoverMissingBanner
+          missingTitleCount={missingTitleIds.length}
+          state={batch.state}
+          onStart={() => batch.start(missingTitleIds)}
+          onCancel={batch.cancel}
+        />
+      )}
+
       <div className="flex flex-wrap items-center gap-2">
         {FILTERS.map((filter) => (
           <button
@@ -676,6 +707,66 @@ function SnapshotTracks({ playlist, snapshots, catalog, onSelectPlaylist }: Snap
       )}
     </div>
   );
+}
+
+interface RecoverMissingBannerProps {
+  missingTitleCount: number;
+  state: BatchRecoveryState | null;
+  onStart: () => void;
+  onCancel: () => void;
+}
+
+function RecoverMissingBanner({
+  missingTitleCount,
+  state,
+  onStart,
+  onCancel,
+}: RecoverMissingBannerProps) {
+  const { isLookingUp, retryAt } = useArchiveGate();
+  return (
+    <section
+      aria-label="Recover missing titles"
+      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-teal-400/30 bg-teal-400/10 px-4 py-2.5 text-sm"
+    >
+      <p role="status" className="text-teal-100 tabular-nums">
+        {state
+          ? formatBatchStatus(state)
+          : `${plural(missingTitleCount, "track")} disappeared before the title was saved.`}
+        {retryAt !== null && ` ${formatRetryTime(retryAt)}`}
+      </p>
+      {state?.running ? (
+        <Button type="button" variant="outline" size="sm" onClick={onCancel}>
+          <X aria-hidden />
+          Cancel
+        </Button>
+      ) : (
+        missingTitleCount > 0 && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={isLookingUp || retryAt !== null}
+            onClick={onStart}
+          >
+            <History aria-hidden />
+            Recover Missing ({missingTitleCount.toLocaleString("en-US")})
+          </Button>
+        )
+      )}
+    </section>
+  );
+}
+
+function formatBatchStatus({ progress, stopped }: BatchRecoveryState): string {
+  const { checked, total, recovered, failed } = progress;
+  return [
+    `Checked ${checked.toLocaleString("en-US")} / ${total.toLocaleString("en-US")}`,
+    `${recovered.toLocaleString("en-US")} recovered`,
+    failed > 0 && `${failed.toLocaleString("en-US")} could not be checked`,
+    stopped,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 function formatComparisonSummary(imported: ImportedComparison): string {

@@ -50,7 +50,7 @@ export interface ParsedInput {
   id: string;
 }
 
-/** Titles YouTube substitutes once a video can no longer be viewed. */
+/** Titles substituted once a video can no longer be viewed. */
 export function isStubTitle(title: string): boolean {
-  return /^\s*((deleted|private) video)?\s*$/i.test(title);
+  return /^\s*((deleted|private|unavailable) video)?\s*$/i.test(title);
 }

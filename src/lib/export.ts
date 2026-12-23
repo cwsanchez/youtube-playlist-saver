@@ -33,6 +33,9 @@ export const TRACK_COLUMNS = [
   { header: "Apple Music Search", width: 40 },
   { header: "YouTube Search", width: 40 },
   { header: "SoundCloud Search", width: 40 },
+  { header: "Recovery Source", width: 16 },
+  { header: "Recovery Notes", width: 36 },
+  { header: "Archive URL", width: 56 },
 ] as const;
 
 export const TRACK_HEADERS: readonly string[] = TRACK_COLUMNS.map((col) => col.header);
@@ -102,6 +105,9 @@ export function buildTrackRowValues(item: DiffTrackItem): (string | number)[] {
     links?.appleMusic ?? "",
     links?.youtube ?? "",
     links?.soundcloud ?? "",
+    item.recovery?.source ?? "",
+    item.recovery?.notes ?? "",
+    item.recovery?.archiveUrl ?? "",
   ];
 }
 
@@ -207,7 +213,7 @@ export function escapeCsvField(value: string | number): string {
   return str;
 }
 
-/** Generates a UTF-8 with BOM RFC-4180 CSV containing the same 20 columns as Tracks. */
+/** Generates a UTF-8 with BOM RFC-4180 CSV containing the same columns as Tracks. */
 export function exportToCsv(items: DiffTrackItem[]): string {
   const lines: string[] = [TRACK_HEADERS.map(escapeCsvField).join(",")];
   for (const item of items) {

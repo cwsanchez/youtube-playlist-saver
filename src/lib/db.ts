@@ -12,6 +12,16 @@ export interface PlaylistRecord extends PlaylistMetadata {
   snapshotCount: number;
 }
 
+/** Where a title came from when YouTube no longer provides it, or the user changed it. */
+export interface RecoveryMetadata {
+  source: "wayback" | "manual";
+  recoveredAt: string;
+  archiveUrl?: string;
+  notes?: string;
+  /** YouTube's title before the recovery or edit, usually "Deleted video". */
+  originalRawTitle?: string;
+}
+
 /** Last-known-good metadata for a video, kept after YouTube drops it. */
 export interface CatalogVideo {
   videoId: string;
@@ -33,6 +43,10 @@ export interface CatalogVideo {
   firstSeenAt: string;
   lastSeenAt: string;
   lastKnownAvailableAt: string | null;
+  recovery?: RecoveryMetadata;
+  /** "none" when the Wayback Machine has no usable title, so it is not asked again. */
+  recoveryStatus?: "none";
+  recoveryCheckedAt?: string;
 }
 
 export interface SnapshotEntry {
@@ -142,7 +156,7 @@ function toSnapshotEntry(item: SyncedPageItem): SnapshotEntry {
 
 /**
  * The rule this app exists for: once a video has a catalog entry, only a sync
- * that can still see the video may change its metadata.
+ * that can still see the video may change its metadata. Manual edits outlast even that.
  */
 function mergeCatalogVideo(
   known: CatalogVideo | undefined,
@@ -154,7 +168,7 @@ function mergeCatalogVideo(
 
   const parsed = parseMusic(item);
   const isStub = isStubTitle(item.title);
-  return {
+  const fresh: CatalogVideo = {
     videoId: item.videoId,
     rawTitle: item.title,
     description: item.description,
@@ -175,6 +189,163 @@ function mergeCatalogVideo(
     lastSeenAt: syncedAt,
     lastKnownAvailableAt: available ? syncedAt : null,
   };
+  return known?.recovery?.source === "manual" ? keepManualEdits(known, fresh) : fresh;
+}
+
+/** Applies the user's edits in `edited` on top of other metadata for the same video. */
+export function keepManualEdits(edited: CatalogVideo, fresh: CatalogVideo): CatalogVideo {
+  const titleEdited =
+    !isStubTitle(edited.rawTitle) && edited.rawTitle !== edited.recovery?.originalRawTitle;
+  const result: CatalogVideo = {
+    ...fresh,
+    rawTitle: titleEdited ? edited.rawTitle : fresh.rawTitle,
+    recovery: edited.recovery && {
+      ...edited.recovery,
+      // Follow YouTube's title, so an unedited one never looks edited.
+      ...(!titleEdited && { originalRawTitle: fresh.rawTitle }),
+    },
+  };
+  // A notes-only edit names neither, so it has nothing to override.
+  if (edited.parsedArtist === null && edited.parsedTrack === null) return result;
+  return {
+    ...result,
+    parsedArtist: edited.parsedArtist,
+    parsedTrack: edited.parsedTrack ?? fresh.parsedTrack,
+    parseConfidence: edited.parseConfidence,
+    parseSource: edited.parseSource,
+  };
+}
+
+/** A catalog entry for a video nothing is known about. */
+export function unknownCatalogVideo(
+  videoId: string,
+  rawTitle: string,
+  seenAt: string
+): CatalogVideo {
+  return {
+    videoId,
+    rawTitle,
+    description: "",
+    channelTitle: "",
+    channelId: "",
+    tags: [],
+    durationSeconds: null,
+    durationIso: null,
+    publishedAt: null,
+    thumbnailUrl: null,
+    viewCount: null,
+    likeCount: null,
+    parsedArtist: null,
+    parsedTrack: null,
+    parseConfidence: "low",
+    parseSource: "title-fallback",
+    firstSeenAt: seenAt,
+    lastSeenAt: seenAt,
+    lastKnownAvailableAt: null,
+  };
+}
+
+export interface WaybackRecovery {
+  title: string;
+  channelTitle?: string;
+  archiveUrl?: string;
+  /** ISO timestamp; defaults to now. */
+  recoveredAt?: string;
+}
+
+/** Fills in a missing title. A real title, from YouTube or the user, is left alone. */
+export function saveWaybackRecovery(
+  videoId: string,
+  { title, channelTitle, archiveUrl, recoveredAt = new Date().toISOString() }: WaybackRecovery
+): Promise<void> {
+  return db.transaction("rw", db.videoCatalog, async () => {
+    const known =
+      (await db.videoCatalog.get(videoId)) ?? unknownCatalogVideo(videoId, "", recoveredAt);
+    if (!isStubTitle(known.rawTitle) && known.recovery?.source !== "wayback") return;
+
+    const channel = channelTitle || known.channelTitle;
+    const parsed = parseMusic({ title, channelTitle: channel });
+    await db.videoCatalog.put({
+      ...known,
+      rawTitle: title,
+      channelTitle: channel,
+      parsedArtist: parsed.artist,
+      parsedTrack: parsed.track,
+      parseConfidence: parsed.confidence,
+      parseSource: parsed.source,
+      recovery: {
+        source: "wayback",
+        recoveredAt,
+        archiveUrl,
+        notes: known.recovery?.notes,
+        originalRawTitle: known.recovery?.originalRawTitle ?? known.rawTitle,
+      },
+    });
+  });
+}
+
+/** Remembers that the Wayback Machine has no usable title for a video. */
+export function saveWaybackMiss(
+  videoId: string,
+  checkedAt = new Date().toISOString()
+): Promise<void> {
+  return db.transaction("rw", db.videoCatalog, async () => {
+    const known =
+      (await db.videoCatalog.get(videoId)) ??
+      unknownCatalogVideo(videoId, "Unavailable video", checkedAt);
+    if (!isStubTitle(known.rawTitle)) return;
+    await db.videoCatalog.put({ ...known, recoveryStatus: "none", recoveryCheckedAt: checkedAt });
+  });
+}
+
+export interface ManualRecovery {
+  artist: string;
+  track: string;
+  rawTitle?: string;
+  channelTitle?: string;
+  notes?: string;
+  /** ISO timestamp; defaults to now. */
+  recoveredAt?: string;
+}
+
+/** Saves the user's own artist, track, title and notes for a video. */
+export function saveManualRecovery(
+  videoId: string,
+  { recoveredAt = new Date().toISOString(), ...edit }: ManualRecovery
+): Promise<void> {
+  return db.transaction("rw", db.videoCatalog, async () => {
+    const known =
+      (await db.videoCatalog.get(videoId)) ?? unknownCatalogVideo(videoId, "", recoveredAt);
+    const channelTitle = edit.channelTitle?.trim() || known.channelTitle;
+    let artist = edit.artist.trim() || null;
+    let track = edit.track.trim() || null;
+
+    // A track name is enough to replace a stub title; an artist alone is not.
+    let rawTitle = edit.rawTitle?.trim() ?? "";
+    if (isStubTitle(rawTitle)) rawTitle = known.rawTitle;
+    if (isStubTitle(rawTitle) && track) rawTitle = artist ? `${artist} - ${track}` : track;
+
+    if (!artist && !track && !isStubTitle(rawTitle)) {
+      ({ artist, track } = parseMusic({ title: rawTitle, channelTitle }));
+    }
+
+    await db.videoCatalog.put({
+      ...known,
+      rawTitle,
+      channelTitle,
+      parsedArtist: artist,
+      parsedTrack: track,
+      parseConfidence: "high",
+      parseSource: "manual",
+      recovery: {
+        source: "manual",
+        recoveredAt,
+        archiveUrl: known.recovery?.archiveUrl,
+        notes: edit.notes?.trim() || undefined,
+        originalRawTitle: known.recovery?.originalRawTitle ?? known.rawTitle,
+      },
+    });
+  });
 }
 
 export async function loadCatalog(videoIds: string[]): Promise<Map<string, CatalogVideo>> {

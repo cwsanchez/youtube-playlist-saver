@@ -1,11 +1,20 @@
 import { useState } from "react";
 import { format } from "date-fns";
 import { ChevronRight } from "lucide-react";
+import { ExternalLink } from "@/components/external-link";
 import { Thumbnail } from "@/components/thumbnail";
+import {
+  ArchiveLinks,
+  EditTrackForm,
+  NotInWaybackNote,
+  RecoveryBadge,
+  TryWaybackButton,
+} from "@/components/track-recovery";
 import { Badge } from "@/components/ui/badge";
 import type { DiffTrackItem } from "@/lib/diff";
 import { formatDuration } from "@/lib/format";
 import { buildSearchLinks, type ParseSource, type SearchLinks } from "@/lib/music-parser";
+import { needsTitleRecovery } from "@/lib/recovery-links";
 import type { SearchResult } from "@/lib/search";
 import { cn } from "@/lib/utils";
 import { isStubTitle, type Availability } from "@/lib/youtube/types";
@@ -30,6 +39,7 @@ const PARSE_SOURCE_LABEL: Record<ParseSource, string> = {
   "description-credits": "Credits in the description",
   "title-separator": "Video title",
   "title-fallback": "Video title and channel name",
+  manual: "Your edit",
 };
 
 interface TrackRowProps {
@@ -39,7 +49,8 @@ interface TrackRowProps {
 
 export function TrackRow({ result: { item, descriptionSnippet }, terms }: TrackRowProps) {
   const [expanded, setExpanded] = useState(false);
-  const { video } = item;
+  const [editing, setEditing] = useState(false);
+  const { video, recovery } = item;
 
   const isUnknown = isStubTitle(video.rawTitle);
   const track = video.parsedTrack ?? video.rawTitle;
@@ -63,7 +74,8 @@ export function TrackRow({ result: { item, descriptionSnippet }, terms }: TrackR
           <p className="min-w-0 font-semibold wrap-anywhere">
             <Highlight text={name} terms={terms} />
           </p>
-          <div className="flex shrink-0 items-center gap-3">
+          <div className="flex shrink-0 flex-wrap items-center gap-3">
+            {recovery && <RecoveryBadge recovery={recovery} />}
             <StatusBadge item={item} />
             <span className="text-sm text-muted-foreground tabular-nums sm:w-14 sm:text-right">
               {formatDuration(video.durationSeconds)}
@@ -86,6 +98,10 @@ export function TrackRow({ result: { item, descriptionSnippet }, terms }: TrackR
           </p>
         )}
 
+        {recovery?.notes && (
+          <p className="text-sm text-muted-foreground wrap-anywhere">Notes: {recovery.notes}</p>
+        )}
+
         {descriptionSnippet && (
           <p className="border-l-2 border-amber-400/60 pl-2 text-sm wrap-anywhere">
             <span className="text-amber-300">Found in description: </span>
@@ -106,6 +122,20 @@ export function TrackRow({ result: { item, descriptionSnippet }, terms }: TrackR
             />
             Description
           </button>
+          <button
+            type="button"
+            aria-expanded={editing}
+            onClick={() => setEditing(!editing)}
+            className="hover:text-foreground"
+          >
+            {item.availability === "available" ? "Edit" : "Edit Title / Artist"}
+          </button>
+          {needsTitleRecovery(item) &&
+            (video.recoveryStatus === "none" ? (
+              <NotInWaybackNote />
+            ) : (
+              <TryWaybackButton videoId={item.videoId} />
+            ))}
           {!isUnknown && (
             <span className="flex flex-wrap gap-x-3">
               <span>Find elsewhere:</span>
@@ -116,8 +146,12 @@ export function TrackRow({ result: { item, descriptionSnippet }, terms }: TrackR
               ))}
             </span>
           )}
+          {(isUnknown || item.availability !== "available") && (
+            <ArchiveLinks videoId={item.videoId} />
+          )}
         </div>
 
+        {editing && <EditTrackForm video={video} onClose={() => setEditing(false)} />}
         {expanded && <TrackDetails item={item} terms={terms} />}
       </div>
     </li>
@@ -192,19 +226,6 @@ function formatDay(iso: string | null): string | null {
   if (!iso) return null;
   const parsed = new Date(iso);
   return Number.isNaN(parsed.getTime()) ? iso : format(parsed, "MMM d, yyyy");
-}
-
-function ExternalLink({ href, children }: { href: string; children: React.ReactNode }) {
-  return (
-    <a
-      href={href}
-      target="_blank"
-      rel="noopener noreferrer"
-      className="underline-offset-2 hover:text-foreground hover:underline"
-    >
-      {children}
-    </a>
-  );
 }
 
 function Highlight({ text, terms }: { text: string; terms: string[] }) {
