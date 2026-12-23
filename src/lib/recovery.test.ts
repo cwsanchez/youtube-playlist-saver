@@ -39,6 +39,16 @@ describe("recoverFromWayback", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it("does not mark a video whose copies had no readable title, so it can be retried", async () => {
+    const fetchMock = mockRecover(() =>
+      Response.json({ found: false, source: "none", reason: "no-title" })
+    );
+    expect(await recoverFromWayback("a", signal)).toMatchObject({ status: "failed", archiveBusy: false });
+    expect((await db.videoCatalog.get("a"))?.recoveryStatus).toBeUndefined();
+    await recoverFromWayback("a", signal);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it("never looks up a video that has a real title", async () => {
     const fetchMock = mockRecover(miss);
     await savePlaylistSyncResult({ playlist: testPlaylist, items: [makeItem("a", 0)] });

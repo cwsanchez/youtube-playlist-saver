@@ -57,7 +57,15 @@ export async function recoverFromWayback(
       });
       return { status: "recovered" };
     }
-    if (body.reason) {
+    // Copies exist but none had a readable title: leave it unmarked so it can be tried again later.
+    if (body.reason === "no-title") {
+      return {
+        status: "failed",
+        error: "The Wayback Machine has copies, but none showed a readable title. You can try again later.",
+        archiveBusy: false,
+      };
+    }
+    if (body.reason === "no-capture") {
       await saveWaybackMiss(videoId);
       return { status: "not-found" };
     }

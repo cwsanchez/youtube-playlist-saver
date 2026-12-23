@@ -13,13 +13,20 @@ import {
 } from "@/lib/wayback";
 
 /*
+ * Worst case for one lookup: it waits behind one lookup already queued (3 archive requests),
+ * then makes up to 3 of its own (the index and 2 pages). Each request can wait a 6 s gap and
+ * take the 20 s timeout, so about 6 x 26 s = 156 s. 300 s is the Hobby plan's maximum.
+ */
+export const maxDuration = 300;
+
+/*
  * A deliberately slow archive.org client. The Internet Archive asks automated clients to
  * identify themselves, pause between requests, cache, and honor 429 and Retry-After. It
  * publishes no Wayback limit; reports range from 30 to 60 index requests a minute, and
  * ignoring 429s leads to a firewall block. This stays at 10 requests a minute or fewer.
  */
 const USER_AGENT =
-  "YouTubePlaylistSaver/1.0 (+https://github.com/cwsanchez/youtube-playlist-saver)";
+  "YouTubePlaylistSaver/1.0 (+https://github.com/cwsanchez/youtube-playlist-saver; AI agent run)";
 const MIN_GAP_MS = 6_000;
 const TIMEOUT_MS = 20_000;
 const DEFAULT_COOLDOWN_SECONDS = 60;

@@ -52,7 +52,7 @@ function mockArchive(cdx: Responder, pages: Record<string, Responder> = {}) {
     expect(init?.signal).toBeInstanceOf(AbortSignal);
     expect(init?.redirect).toBe("manual");
     expect(new Headers(init?.headers).get("User-Agent")).toBe(
-      "YouTubePlaylistSaver/1.0 (+https://github.com/cwsanchez/youtube-playlist-saver)"
+      "YouTubePlaylistSaver/1.0 (+https://github.com/cwsanchez/youtube-playlist-saver; AI agent run)"
     );
     if (url.includes("/cdx/")) return cdx(url);
     return pages[url.match(/\/web\/(\d+)id_\//)![1]](url);
@@ -253,5 +253,12 @@ describe("archive.org pacing", () => {
     mockArchive(status(429));
     await get(OTHER_ID);
     expect((await get(ID)).status).toBe(200);
+  });
+});
+
+describe("route config", () => {
+  it("allows up to the Hobby plan maximum of 300 s", async () => {
+    const route = await import("./route");
+    expect(route.maxDuration).toBe(300);
   });
 });
