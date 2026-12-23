@@ -52,7 +52,7 @@ function mockArchive(cdx: Responder, pages: Record<string, Responder> = {}) {
     expect(init?.signal).toBeInstanceOf(AbortSignal);
     expect(init?.redirect).toBe("manual");
     expect(new Headers(init?.headers).get("User-Agent")).toBe(
-      "YouTubePlaylistSaver/1.0 (+https://github.com/cwsanchez/youtube-playlist-saver; AI agent run)"
+      "YouTubePlaylistSaver/1.0 (+https://github.com/cwsanchez/youtube-playlist-saver)"
     );
     if (url.includes("/cdx/")) return cdx(url);
     return pages[url.match(/\/web\/(\d+)id_\//)![1]](url);

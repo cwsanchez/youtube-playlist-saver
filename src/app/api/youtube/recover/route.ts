@@ -26,7 +26,7 @@ export const maxDuration = 300;
  * ignoring 429s leads to a firewall block. This stays at 10 requests a minute or fewer.
  */
 const USER_AGENT =
-  "YouTubePlaylistSaver/1.0 (+https://github.com/cwsanchez/youtube-playlist-saver; AI agent run)";
+  "YouTubePlaylistSaver/1.0 (+https://github.com/cwsanchez/youtube-playlist-saver)";
 const MIN_GAP_MS = 6_000;
 const TIMEOUT_MS = 20_000;
 const DEFAULT_COOLDOWN_SECONDS = 60;
