@@ -5,6 +5,8 @@ import { ExternalLink } from "@/components/external-link";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { formatRetryTime, useArchiveGate } from "@/hooks/use-archive-gate";
+import { whileLookingUp } from "@/lib/archive-gate";
 import { saveManualRecovery, type CatalogVideo, type RecoveryMetadata } from "@/lib/db";
 import { recoverFromWayback } from "@/lib/recovery";
 import { buildRecoveryLinks, type RecoveryLinks } from "@/lib/recovery-links";
@@ -48,10 +50,16 @@ export function RecoveryBadge({ recovery }: { recovery: RecoveryMetadata }) {
   );
 }
 
-/** A hit needs no message here: saving it updates the whole row. */
+/** Replaces the lookup button once the archive is known to have nothing. */
+export function NotInWaybackNote() {
+  return <span title="The archive has no copy with a readable title.">Not in Wayback</span>;
+}
+
+/** Hits and misses need no message here: saving them updates the whole row. */
 export function TryWaybackButton({ videoId }: { videoId: string }) {
   const [isChecking, setIsChecking] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  const { isLookingUp, retryAt } = useArchiveGate();
   const controller = useRef<AbortController | null>(null);
 
   useEffect(() => () => controller.current?.abort(), []);
@@ -61,8 +69,7 @@ export function TryWaybackButton({ videoId }: { videoId: string }) {
     setIsChecking(true);
     setMessage(null);
     try {
-      const outcome = await recoverFromWayback(videoId, signal);
-      if (outcome.status === "not-found") setMessage("Not found in Wayback");
+      const outcome = await whileLookingUp(() => recoverFromWayback(videoId, signal));
       if (outcome.status === "failed") setMessage(outcome.error);
       setIsChecking(false);
     } catch {
@@ -72,13 +79,19 @@ export function TryWaybackButton({ videoId }: { videoId: string }) {
 
   return (
     <span className="flex items-center gap-2">
-      <Button type="button" variant="outline" size="xs" disabled={isChecking} onClick={handleClick}>
+      <Button
+        type="button"
+        variant="outline"
+        size="xs"
+        disabled={isLookingUp || retryAt !== null}
+        onClick={handleClick}
+      >
         {isChecking && <Loader2 className="animate-spin" aria-hidden />}
         {isChecking ? "Checking Wayback…" : "Try Wayback"}
       </Button>
-      {message && (
+      {(message || retryAt !== null) && (
         <span role="status" className="text-amber-300">
-          {message}
+          {[message, retryAt !== null && formatRetryTime(retryAt)].filter(Boolean).join(" ")}
         </span>
       )}
     </span>

@@ -44,6 +44,9 @@ export interface CatalogVideo {
   lastSeenAt: string;
   lastKnownAvailableAt: string | null;
   recovery?: RecoveryMetadata;
+  /** "none" when the Wayback Machine has no usable title, so it is not asked again. */
+  recoveryStatus?: "none";
+  recoveryCheckedAt?: string;
 }
 
 export interface SnapshotEntry {
@@ -278,6 +281,20 @@ export function saveWaybackRecovery(
         originalRawTitle: known.recovery?.originalRawTitle ?? known.rawTitle,
       },
     });
+  });
+}
+
+/** Remembers that the Wayback Machine has no usable title for a video. */
+export function saveWaybackMiss(
+  videoId: string,
+  checkedAt = new Date().toISOString()
+): Promise<void> {
+  return db.transaction("rw", db.videoCatalog, async () => {
+    const known =
+      (await db.videoCatalog.get(videoId)) ??
+      unknownCatalogVideo(videoId, "Unavailable video", checkedAt);
+    if (!isStubTitle(known.rawTitle)) return;
+    await db.videoCatalog.put({ ...known, recoveryStatus: "none", recoveryCheckedAt: checkedAt });
   });
 }
 

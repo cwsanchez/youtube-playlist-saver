@@ -109,6 +109,17 @@ describe("parseMusic", () => {
     }
   );
 
+  it.each([
+    ["Midnight Tokyo 真夜中の東京 -- *°:⋆ₓₒ Deko", "Deko"],
+    ["If MF DOOM Was On “Infinity (888)”", "worm"],
+  ])("keeps %j whole and credits the channel", (title, channelTitle) => {
+    expect(parseMusic({ title, channelTitle })).toMatchObject({
+      artist: channelTitle,
+      track: title,
+      source: "title-fallback",
+    });
+  });
+
   it("is less sure when the separator is ambiguous", () => {
     expect(parseMusic({ title: "A - B" }).confidence).toBe("high");
     expect(parseMusic({ title: "A | B" }).confidence).toBe("medium");

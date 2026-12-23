@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   decodeHtmlEntities,
   extractChannel,
@@ -6,6 +6,7 @@ import {
   isGenericTitle,
   isVideoId,
   parseCdxSnapshots,
+  parseRetryAfter,
   readCapped,
 } from "./wayback";
 
@@ -25,11 +26,53 @@ describe("isVideoId", () => {
   });
 });
 
+describe("parseRetryAfter", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it.each([
+    ["120", 120],
+    ["0", 1],
+    ["Tue, 22 Dec 2026 12:01:30 GMT", 90],
+    ["Tue, 22 Dec 2026 11:00:00 GMT", 1],
+    ["soon", undefined],
+    [null, undefined],
+  ])("%j: %s", (header, expected) => {
+    vi.useFakeTimers({ now: Date.parse("2026-12-22T12:00:00Z") });
+    expect(parseRetryAfter(header)).toBe(expected);
+  });
+});
+
 describe("parseCdxSnapshots", () => {
   const header = ["urlkey", "timestamp", "original", "mimetype", "statuscode", "digest", "length"];
-  const row = (timestamp: string, original: string) => ["k", timestamp, original, "", "200", "", ""];
+  const row = (timestamp: string, original: string, length = "") => [
+    "k",
+    timestamp,
+    original,
+    "",
+    "200",
+    "",
+    length,
+  ];
 
-  it("sorts newest first and drops videos whose ID differs only by case", () => {
+  it("prefers large captures, then new ones, with unreliable recent ones last", () => {
+    const url = `https://www.youtube.com/watch?v=${ID}`;
+    const captures = [
+      row("20250101000000", url, "9000"),
+      row("20260709091300", url, "285356"),
+      row("20260809091300", url, "285356"),
+      row("20261110021442", url, "323089"),
+    ];
+    expect(parseCdxSnapshots([header, ...captures], ID).map((s) => s.timestamp)).toEqual([
+      "20260809091300",
+      "20260709091300",
+      "20250101000000",
+      "20261110021442",
+    ]);
+  });
+
+  it("drops videos whose ID differs only by case", () => {
     const old = `http://www.youtube.com:80/watch%3Fv%3D${ID}`;
     const recent = `https://www.youtube.com/watch?list=PL1&v=${ID}`;
     expect(
@@ -44,8 +87,8 @@ describe("parseCdxSnapshots", () => {
         ID
       )
     ).toEqual([
-      { timestamp: "20200101000000", originalUrl: recent },
-      { timestamp: "20061208083125", originalUrl: old },
+      { timestamp: "20200101000000", originalUrl: recent, length: 0 },
+      { timestamp: "20061208083125", originalUrl: old, length: 0 },
     ]);
   });
 

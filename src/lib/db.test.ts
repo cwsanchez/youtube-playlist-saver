@@ -7,6 +7,7 @@ import {
   listPlaylistsWithLatestStats,
   saveManualRecovery,
   savePlaylistSyncResult,
+  saveWaybackMiss,
   saveWaybackRecovery,
 } from "./db";
 import { DEMO_PLAYLIST_ID, loadDemoPlaylist } from "./demo-data";
@@ -190,6 +191,25 @@ describe("title recovery", () => {
       parsedTrack: "Nightcall",
       recovery: { source: "wayback", notes: "Synth, maybe 2010" },
     });
+  });
+
+  it("remembers a miss through stub syncs until the video comes back", async () => {
+    await save(T1, [makeStub("a", 0, "deleted")]);
+    await saveWaybackMiss("a", T2);
+    await save(T3, [makeStub("a", 0, "deleted")]);
+    expect(await db.videoCatalog.get("a")).toMatchObject({
+      rawTitle: "Deleted video",
+      recoveryStatus: "none",
+      recoveryCheckedAt: T2,
+    });
+    await save(T3, [makeItem("a", 0)]);
+    expect((await db.videoCatalog.get("a"))?.recoveryStatus).toBeUndefined();
+  });
+
+  it("does not mark a video with a real title as missing", async () => {
+    await save(T1, [makeItem("a", 0)]);
+    await saveWaybackMiss("a", T2);
+    expect((await db.videoCatalog.get("a"))?.recoveryStatus).toBeUndefined();
   });
 
   it("creates an entry for a video that was never cataloged", async () => {

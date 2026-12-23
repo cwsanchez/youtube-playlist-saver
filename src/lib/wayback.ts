@@ -7,12 +7,18 @@ export interface RecoverResponse {
   waybackUrl?: string;
   snapshotTimestamp?: string;
   source: "wayback" | "none";
+  /** Why a lookup that worked found nothing. Absent when `error` is set. */
+  reason?: "no-capture" | "no-title";
   error?: string;
+  /** Set with a 429 or 503: how long to leave the archive alone. */
+  retryAfterSeconds?: number;
 }
 
 export interface WaybackSnapshot {
   timestamp: string;
   originalUrl: string;
+  /** Compressed size in bytes. */
+  length: number;
 }
 
 export function isVideoId(value: string): boolean {
@@ -21,8 +27,9 @@ export function isVideoId(value: string): boolean {
 
 // --- URLs ---------------------------------------------------------------------
 
+/** Asks for every capture; the limit only bounds the most archived videos of all. */
 export function cdxUrl(videoId: string): string {
-  return `https://web.archive.org/cdx/search/cdx?url=youtube.com/watch?v=${videoId}&output=json&filter=statuscode:200&collapse=digest&limit=5`;
+  return `https://web.archive.org/cdx/search/cdx?url=youtube.com/watch?v=${videoId}&output=json&filter=statuscode:200&collapse=digest&limit=5000`;
 }
 
 /** The archived page as captured, without the Wayback toolbar. */
@@ -34,26 +41,48 @@ export function snapshotPageUrl(videoId: string, timestamp: string): string {
   return `https://web.archive.org/web/${timestamp}/https://www.youtube.com/watch?v=${videoId}`;
 }
 
+/** Seconds to wait, from a Retry-After header holding seconds or an HTTP date. */
+export function parseRetryAfter(header: string | null): number | undefined {
+  if (!header) return undefined;
+  const seconds = /^\s*\d+\s*$/.test(header)
+    ? Number(header)
+    : Math.ceil((Date.parse(header) - Date.now()) / 1000);
+  return Number.isNaN(seconds) ? undefined : Math.max(1, seconds);
+}
+
 // --- CDX index ----------------------------------------------------------------
 
-/** Reads a CDX JSON response (a header row, then one row per capture), newest first. */
+/** Captures from this date on were often unreadable (HTTP 503) in December 2026. */
+const UNRELIABLE_SINCE = "20261101";
+
+/**
+ * Reads a CDX JSON response (a header row, then one row per capture), best capture first:
+ * the largest, because captures of "Video unavailable" pages are small, then the newest.
+ */
 export function parseCdxSnapshots(rows: unknown, videoId: string): WaybackSnapshot[] {
   if (!Array.isArray(rows)) throw new Error("Unexpected CDX response.");
   const [header, ...captures] = rows;
   if (!Array.isArray(header)) return [];
   const timestampCol = header.indexOf("timestamp");
   const originalCol = header.indexOf("original");
+  const lengthCol = header.indexOf("length");
 
   return captures
     .map((row) => ({
       timestamp: String(row?.[timestampCol]),
       originalUrl: String(row?.[originalCol]),
+      length: Number(row?.[lengthCol]) || 0,
     }))
     .filter(
       ({ timestamp, originalUrl }) =>
         /^\d{14}$/.test(timestamp) && watchedVideoId(originalUrl) === videoId
     )
-    .sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+    .sort(
+      (a, b) =>
+        Number(a.timestamp >= UNRELIABLE_SINCE) - Number(b.timestamp >= UNRELIABLE_SINCE) ||
+        b.length - a.length ||
+        b.timestamp.localeCompare(a.timestamp)
+    );
 }
 
 /**

@@ -1,12 +1,18 @@
-import { saveWaybackRecovery } from "./db";
+import { getRetryAt, startCooldown } from "./archive-gate";
+import { db, saveWaybackMiss, saveWaybackRecovery } from "./db";
 import { sleepWithSignal } from "./sync";
 import type { RecoverResponse } from "./wayback";
+import { isStubTitle } from "./youtube/types";
 
-const BATCH_DELAY_MS = 400;
+export const BATCH_DELAY_MS = 8_000;
+const DEFAULT_COOLDOWN_SECONDS = 60;
+const GENERIC_ERROR = "Could not recover this title. Try again.";
 
 export type RecoveryOutcome =
-  | { status: "recovered" | "not-found" }
-  | { status: "failed"; error: string; rateLimited: boolean };
+  /** "skipped" needed no request: the title is known, or known to be missing. */
+  | { status: "recovered" | "not-found" | "skipped" }
+  /** `archiveBusy` means a cooldown is active and no lookup should follow. */
+  | { status: "failed"; error: string; archiveBusy: boolean };
 
 export interface BatchProgress {
   checked: number;
@@ -15,35 +21,56 @@ export interface BatchProgress {
   failed: number;
 }
 
-/** Looks up one title in the Wayback Machine and saves it when found. Rejects only on abort. */
+/** Looks up one title in the Wayback Machine and saves the answer. Rejects only on abort. */
 export async function recoverFromWayback(
   videoId: string,
   signal: AbortSignal
 ): Promise<RecoveryOutcome> {
   try {
-    const res = await fetch(`/api/youtube/recover?${new URLSearchParams({ videoId })}`, { signal });
-    const body: RecoverResponse = await res.json();
-    if (body.error) {
-      return { status: "failed", error: body.error, rateLimited: res.status === 429 };
+    const known = await db.videoCatalog.get(videoId);
+    if (known && (!isStubTitle(known.rawTitle) || known.recoveryStatus === "none")) {
+      return { status: "skipped" };
     }
-    if (!body.found || !body.recoveredTitle) return { status: "not-found" };
+    if (getRetryAt() !== null) {
+      return { status: "failed", error: "The Wayback Machine needs a break.", archiveBusy: true };
+    }
 
+    const res = await fetch(`/api/youtube/recover?${new URLSearchParams({ videoId })}`, { signal });
+    if (res.status === 429 || res.status === 503) {
+      // The hosting platform can send these too, without our JSON body.
+      const body: Partial<RecoverResponse> = await res.json().catch(() => ({}));
+      startCooldown(body.retryAfterSeconds ?? DEFAULT_COOLDOWN_SECONDS);
+      return {
+        status: "failed",
+        error: body.error ?? "The Wayback Machine is busy.",
+        archiveBusy: true,
+      };
+    }
+
+    const body: RecoverResponse = await res.json();
     signal.throwIfAborted();
-    await saveWaybackRecovery(videoId, {
-      title: body.recoveredTitle,
-      channelTitle: body.recoveredChannel,
-      archiveUrl: body.waybackUrl,
-    });
-    return { status: "recovered" };
+    if (body.found && body.recoveredTitle) {
+      await saveWaybackRecovery(videoId, {
+        title: body.recoveredTitle,
+        channelTitle: body.recoveredChannel,
+        archiveUrl: body.waybackUrl,
+      });
+      return { status: "recovered" };
+    }
+    if (body.reason) {
+      await saveWaybackMiss(videoId);
+      return { status: "not-found" };
+    }
+    return { status: "failed", error: body.error ?? GENERIC_ERROR, archiveBusy: false };
   } catch {
     signal.throwIfAborted();
-    return { status: "failed", error: "Could not recover this title. Try again.", rateLimited: false };
+    return { status: "failed", error: GENERIC_ERROR, archiveBusy: false };
   }
 }
 
 /**
  * Checks videos one at a time, pausing between requests. Stops early when the
- * archive asks for fewer requests, and resolves to the reason.
+ * archive is busy or limits requests, and resolves to the reason.
  */
 export async function recoverBatch(
   videoIds: string[],
@@ -52,11 +79,13 @@ export async function recoverBatch(
   sleep = sleepWithSignal
 ): Promise<string | null> {
   const progress = { checked: 0, total: videoIds.length, recovered: 0, failed: 0 };
+  let needsPause = false;
   onProgress({ ...progress });
   for (const videoId of videoIds) {
-    if (progress.checked > 0) await sleep(BATCH_DELAY_MS, signal);
+    if (needsPause) await sleep(BATCH_DELAY_MS, signal);
     const outcome = await recoverFromWayback(videoId, signal);
-    if (outcome.status === "failed" && outcome.rateLimited) return outcome.error;
+    if (outcome.status === "failed" && outcome.archiveBusy) return outcome.error;
+    needsPause = outcome.status !== "skipped";
     progress.checked += 1;
     if (outcome.status === "recovered") progress.recovered += 1;
     if (outcome.status === "failed") progress.failed += 1;

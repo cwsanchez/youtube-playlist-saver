@@ -222,6 +222,10 @@ export function parsePlaylistBackup(text: string): PlaylistBackupFile {
       lastSeenAt: asString(video.lastSeenAt, exportedAt),
       lastKnownAvailableAt: asNullableString(video.lastKnownAvailableAt),
       recovery: parseRecovery(video.recovery, exportedAt),
+      ...(video.recoveryStatus === "none" && {
+        recoveryStatus: "none",
+        recoveryCheckedAt: asString(video.recoveryCheckedAt, exportedAt),
+      }),
     };
   });
 
@@ -331,6 +335,8 @@ function mergeMetadata(existing: CatalogVideo, incoming: CatalogVideo): CatalogV
     likeCount: primary.likeCount ?? secondary.likeCount,
     parsedArtist: primary.parsedArtist ?? secondary.parsedArtist,
     parsedTrack: primary.parsedTrack ?? secondary.parsedTrack,
+    recoveryStatus: primary.recoveryStatus ?? secondary.recoveryStatus,
+    recoveryCheckedAt: primary.recoveryCheckedAt ?? secondary.recoveryCheckedAt,
     firstSeenAt,
     lastSeenAt,
     lastKnownAvailableAt,

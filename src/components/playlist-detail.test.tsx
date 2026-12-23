@@ -5,11 +5,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { db, savePlaylistSyncResult } from "@/lib/db";
 import { DEMO_PLAYLIST_ID, loadDemoPlaylist } from "@/lib/demo-data";
 import { makeItem, makeStub, testPlaylist } from "@/lib/test-utils";
+import { sleepWithSignal } from "@/lib/sync";
 import type { RecoverResponse } from "@/lib/wayback";
 import { PlaylistDetail } from "./playlist-detail";
 
+// Skips the pause between lookups. recovery.test.ts covers its length.
+vi.mock("@/lib/sync", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/sync")>()),
+  sleepWithSignal: vi.fn(async () => {}),
+}));
+
 afterEach(async () => {
   cleanup();
+  localStorage.clear();
   vi.unstubAllGlobals();
   await Promise.all(db.tables.map((table) => table.clear()));
 });
@@ -157,7 +165,21 @@ describe("PlaylistDetail title recovery", () => {
     waybackUrl: archiveUrl,
     source: "wayback",
   });
-  const miss = (videoId: string): RecoverResponse => ({ found: false, videoId, source: "none" });
+  const miss = (videoId: string): RecoverResponse => ({
+    found: false,
+    videoId,
+    source: "none",
+    reason: "no-capture",
+  });
+  const failure = (videoId: string, error: string, retryAfterSeconds?: number): RecoverResponse => ({
+    found: false,
+    videoId,
+    source: "none",
+    error,
+    retryAfterSeconds,
+  });
+  const button = (name: string | RegExp, row?: HTMLElement) =>
+    (row ? within(row) : screen).getByRole<HTMLButtonElement>("button", { name });
 
   /** Stubs the recover route, answering each video ID with `respond`. */
   function mockRecover(respond: (videoId: string) => Response | Promise<Response>) {
@@ -244,10 +266,13 @@ describe("PlaylistDetail title recovery", () => {
     mockRecover((id) =>
       id === "aaa"
         ? Response.json(miss(id))
-        : Response.json({ ...miss(id), error: "Archive is down" }, { status: 502 })
+        : Response.json(failure(id, "Archive is down"), { status: 502 })
     );
     fireEvent.click(within(rows()[0]).getByRole("button", { name: "Try Wayback" }));
-    expect(await within(rows()[0]).findByText("Not found in Wayback")).toBeTruthy();
+    expect(await within(rows()[0]).findByText("Not in Wayback")).toBeTruthy();
+    expect(within(rows()[0]).queryByRole("button", { name: "Try Wayback" })).toBeNull();
+    expect(button("Edit Title / Artist", rows()[0])).toBeTruthy();
+    expect(button("Recover Missing (1)")).toBeTruthy();
     fireEvent.click(within(rows()[1]).getByRole("button", { name: "Try Wayback" }));
     expect(await within(rows()[1]).findByText("Archive is down")).toBeTruthy();
   });
@@ -255,20 +280,23 @@ describe("PlaylistDetail title recovery", () => {
   it("recovers every missing title in one batch", async () => {
     const fetchMock = mockRecover((id) => Response.json(id === "aaa" ? hit(id) : miss(id)));
     fireEvent.click(screen.getByRole("button", { name: "Recover Missing (2)" }));
-    expect(await screen.findByText("Checked 1 / 2 · 1 recovered")).toBeTruthy();
-    expect(
-      await screen.findByText("Checked 2 / 2 · 1 recovered", {}, { timeout: 2000 })
-    ).toBeTruthy();
+    expect(await screen.findByText("Checked 2 / 2 · 1 recovered")).toBeTruthy();
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(await screen.findByRole("button", { name: "Recover Missing (1)" })).toBeTruthy();
+    expect(await within(rows()[1]).findByText("Not in Wayback")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Recover Missing/ })).toBeNull();
     expect(rows()[0].textContent).toContain("Band aaa — Song aaa");
     expect(rows()[2].textContent).toContain("Band aaa — Song aaa");
   });
 
   it("stops a batch on Cancel, keeping what was already recovered", async () => {
+    vi.mocked(sleepWithSignal).mockImplementationOnce(
+      (_, signal) =>
+        new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)))
+    );
     const fetchMock = mockRecover((id) => Response.json(hit(id)));
     fireEvent.click(screen.getByRole("button", { name: "Recover Missing (2)" }));
     await screen.findByText("Checked 1 / 2 · 1 recovered");
+    expect(button("Try Wayback", rows()[1]).disabled).toBe(true); // Even between two lookups.
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 
     expect(await screen.findByText("Checked 1 / 2 · 1 recovered · Cancelled.")).toBeTruthy();
@@ -277,12 +305,33 @@ describe("PlaylistDetail title recovery", () => {
     expect((await db.videoCatalog.get("bbb"))?.recovery).toBeUndefined();
   });
 
-  it("stops a batch when the archive limits requests", async () => {
-    const fetchMock = mockRecover((id) =>
-      Response.json({ ...miss(id), error: "Slow down" }, { status: 429 })
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Recover Missing (2)" }));
-    expect(await screen.findByText("Checked 0 / 2 · 0 recovered · Slow down")).toBeTruthy();
+  it("allows one lookup at a time", async () => {
+    let answer: (response: Response) => void;
+    const fetchMock = mockRecover(() => new Promise<Response>((resolve) => (answer = resolve)));
+    fireEvent.click(button("Try Wayback", rows()[0]));
+    expect(button("Checking Wayback…", rows()[0]).disabled).toBe(true);
+    expect(button("Try Wayback", rows()[1]).disabled).toBe(true);
+    expect(button("Recover Missing (2)").disabled).toBe(true);
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    answer!(Response.json(failure("aaa", "Bad capture"), { status: 502 }));
+    await waitFor(() => expect(button("Try Wayback", rows()[1]).disabled).toBe(false));
+  });
+
+  it.each([429, 503])("stops a batch on %d and waits before allowing more", async (status) => {
+    const fetchMock = mockRecover((id) => Response.json(failure(id, "Slow down.", 1), { status }));
+    fireEvent.click(button("Recover Missing (2)"));
+    expect(
+      await screen.findByText(/^Checked 0 \/ 2 · 0 recovered · Slow down\. .*paused until \d/)
+    ).toBeTruthy();
+    expect(button("Recover Missing (2)").disabled).toBe(true);
+    expect(button("Try Wayback", rows()[0]).disabled).toBe(true);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    await waitFor(() => expect(button("Recover Missing (2)").disabled).toBe(false), {
+      timeout: 2000,
+    });
+    expect(button("Try Wayback", rows()[0]).disabled).toBe(false);
+    expect(screen.queryByText(/paused until/)).toBeNull();
   });
 });

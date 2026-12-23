@@ -15,6 +15,7 @@ import {
   getPlaylistWithSnapshots,
   saveManualRecovery,
   savePlaylistSyncResult,
+  saveWaybackMiss,
   saveWaybackRecovery,
 } from "./db";
 import { diffSnapshots } from "./diff";
@@ -172,6 +173,22 @@ describe("recovered titles in backups", () => {
     await clear();
     await restorePlaylistBackup(parsePlaylistBackup(json));
     expect((await db.videoCatalog.get("b"))?.recovery).toBeUndefined();
+  });
+
+  it("restores a Wayback miss, also over an entry that was never checked", async () => {
+    await saveItems(T1, [makeStub("a", 0, "deleted")]);
+    await saveWaybackMiss("a", T1);
+    const json = await exportJson();
+    const missed = { recoveryStatus: "none", recoveryCheckedAt: T1 };
+
+    await clear();
+    await restorePlaylistBackup(parsePlaylistBackup(json));
+    expect(await db.videoCatalog.get("a")).toMatchObject(missed);
+
+    await clear();
+    await saveItems(T2, [makeStub("a", 0, "deleted")]);
+    await restorePlaylistBackup(parsePlaylistBackup(json));
+    expect(await db.videoCatalog.get("a")).toMatchObject(missed);
   });
 
   it("prefers metadata from YouTube over a recovered title, even when it is older", async () => {

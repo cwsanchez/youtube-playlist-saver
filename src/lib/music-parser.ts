@@ -85,11 +85,14 @@ function parseTopicChannel({ title, channelTitle = "" }: MusicInput): Parsed | n
 // --- 3. "Artist - Track" titles ---------------------------------------------
 
 const DASH_SEPARATOR = /\s+[-–—]\s+/;
-/** "Artist- Track". Needs the trailing space, so "Jay-Z" stays whole. */
-const LOOSE_DASH_SEPARATOR = /(?<=\S)[-–—]\s+/;
+/** "Artist- Track". Needs the trailing space, so "Jay-Z" stays whole. "--" is decoration. */
+const LOOSE_DASH_SEPARATOR = /(?<=[^\s–—-])[-–—]\s+/;
 const PIPE_SEPARATOR = /\s+\|\s+/;
 /** 'Artist "Track"', optionally followed by a featured artist, a bracketed note or a pipe. */
 const QUOTED_TRACK = /^([^"“”]+?)[\s:]+["“]([^"“”]+)["”](?:\s*(?:[([{|]|(?:feat|ft|featuring)\b).*)?$/i;
+
+/** 'If MF DOOM Was On "Infinity"': the words before the quote are a sentence, not an artist. */
+const UNFINISHED_PHRASE = /\s(?:as|at|by|for|from|in|is|of|on|to|was|with)$/i;
 
 function parseTitleSeparator({ title, channelTitle = "" }: MusicInput): Parsed | null {
   const cleaned = cleanTitle(title);
@@ -106,7 +109,7 @@ function parseTitleSeparator({ title, channelTitle = "" }: MusicInput): Parsed |
   }
 
   const quoted = cleaned.match(QUOTED_TRACK);
-  if (quoted) {
+  if (quoted && !UNFINISHED_PHRASE.test(quoted[1])) {
     const [, artist, track] = quoted;
     return { artist, track: track.trim(), confidence: "medium", source: "title-separator" };
   }

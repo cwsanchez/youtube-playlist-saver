@@ -6,6 +6,7 @@ import { Thumbnail } from "@/components/thumbnail";
 import {
   ArchiveLinks,
   EditTrackForm,
+  NotInWaybackNote,
   RecoveryBadge,
   TryWaybackButton,
 } from "@/components/track-recovery";
@@ -129,7 +130,12 @@ export function TrackRow({ result: { item, descriptionSnippet }, terms }: TrackR
           >
             {item.availability === "available" ? "Edit" : "Edit Title / Artist"}
           </button>
-          {needsTitleRecovery(item) && <TryWaybackButton videoId={item.videoId} />}
+          {needsTitleRecovery(item) &&
+            (video.recoveryStatus === "none" ? (
+              <NotInWaybackNote />
+            ) : (
+              <TryWaybackButton videoId={item.videoId} />
+            ))}
           {!isUnknown && (
             <span className="flex flex-wrap gap-x-3">
               <span>Find elsewhere:</span>

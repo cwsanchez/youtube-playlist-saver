@@ -22,6 +22,7 @@ import { ImportDropzone } from "@/components/import-dropzone";
 import { TrackRow } from "@/components/track-row";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { formatRetryTime, useArchiveGate } from "@/hooks/use-archive-gate";
 import { useBatchRecovery, type BatchRecoveryState } from "@/hooks/use-batch-recovery";
 import {
   exportToBackupJson,
@@ -205,10 +206,12 @@ function SnapshotTracks({ playlist, snapshots, catalog, onSelectPlaylist }: Snap
       ),
     [diff, status, deferredQuery]
   );
-  const missingTitleIds = useMemo(
-    () => [...new Set(diff.items.filter(needsTitleRecovery).map((item) => item.videoId))],
-    [diff]
-  );
+  const missingTitleIds = useMemo(() => {
+    const unchecked = diff.items.filter(
+      (item) => needsTitleRecovery(item) && item.video.recoveryStatus !== "none"
+    );
+    return [...new Set(unchecked.map((item) => item.videoId))];
+  }, [diff]);
   const batch = useBatchRecovery();
   const terms = useMemo(() => searchTerms(deferredQuery), [deferredQuery]);
 
@@ -719,6 +722,7 @@ function RecoverMissingBanner({
   onStart,
   onCancel,
 }: RecoverMissingBannerProps) {
+  const { isLookingUp, retryAt } = useArchiveGate();
   return (
     <section
       aria-label="Recover missing titles"
@@ -728,6 +732,7 @@ function RecoverMissingBanner({
         {state
           ? formatBatchStatus(state)
           : `${plural(missingTitleCount, "track")} disappeared before the title was saved.`}
+        {retryAt !== null && ` ${formatRetryTime(retryAt)}`}
       </p>
       {state?.running ? (
         <Button type="button" variant="outline" size="sm" onClick={onCancel}>
@@ -736,7 +741,13 @@ function RecoverMissingBanner({
         </Button>
       ) : (
         missingTitleCount > 0 && (
-          <Button type="button" variant="outline" size="sm" onClick={onStart}>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={isLookingUp || retryAt !== null}
+            onClick={onStart}
+          >
             <History aria-hidden />
             Recover Missing ({missingTitleCount.toLocaleString("en-US")})
           </Button>
