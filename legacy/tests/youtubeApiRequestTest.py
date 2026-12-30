@@ -1,3 +1,5 @@
+import os
+
 from playlistRequests import *
 
 def main():
@@ -8,7 +10,7 @@ def main():
             "PLTPM6TLvLmP2GRtT-mOGcgSbUrQaycGs7"
     ]
     channel_id = "UClUXuLBYxXUt6X0HupY30rw"
-    api_key = "AIzaSyCQygOajsSBDSS0_SQrMef31rytxP80i80"
+    api_key = os.environ["YOUTUBE_API_KEY"]
     max_results = 1
 
     playlist = request_playlist(
