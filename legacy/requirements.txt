@@ -2,7 +2,7 @@ Flask==3.0.3
 Flask_RESTful==0.3.10
 pydantic==2.9.2
 python-decouple==3.8
-requests==2.32.3
+requests==2.33.0
 SQLAlchemy==2.0.35
 SQLAlchemy_Utils==0.41.2
 streamlit==1.39.0
